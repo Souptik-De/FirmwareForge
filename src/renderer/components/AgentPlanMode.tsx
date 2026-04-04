@@ -152,11 +152,26 @@ export default function AgentPlanMode() {
           // Check if user says something to execute the plan
           const lowercaseText = text.toLowerCase();
           if (lowercaseText.includes('go') || lowercaseText.includes('approve') || lowercaseText.includes('execute') || lowercaseText.includes('implement')) {
-             setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Starting execution of the remaining tasks on the Todo list...' }]);
-             if (todoItems.length > 0 && !todoItems.every(i => i.done)) {
-               handleExecuteAll();
+             setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Generating actionable To-Do list from your approved plan...' }]);
+             
+             const todosResponse = await window.electronAPI.aiGenerateTodos({
+                planContext: currentPlanContext,
+                board: selectedBoard.name
+             });
+             
+             const updatedPlan = currentPlanContext + '\n\n## Action Items\n' + todosResponse;
+             setPlan(updatedPlan);
+             setFiles(prev => prev.map(f => f.id === 'plan:1' ? { ...f, code: updatedPlan } : f));
+             
+             const parsedSteps = parseTodos(updatedPlan);
+             const newTodoItems = parsedSteps.map(step => ({ text: step.text, done: step.done }));
+             setTodoItems(newTodoItems);
+             
+             if (newTodoItems.length > 0) {
+               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Starting execution of the tasks...' }]);
+               handleExecuteAll(newTodoItems);
              } else {
-               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Hold on, either there are no Todo items found or they are all completed! Check your Implementation Plan file to ensure you have `- [ ]` steps.' }]);
+               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Failed to generate To-Do items from the plan.' }]);
              }
           }
         }
@@ -215,8 +230,9 @@ export default function AgentPlanMode() {
     ));
   };
 
-  const handleBuildStep = async (idx: number) => {
+  const handleBuildStep = async (idx: number, currentList?: Array<{text: string, done: boolean}>) => {
     setBuildingIndex(idx);
+    const listToUpdate = currentList || [...todoItems];
     try {
       const planFile = files.find(f => f.id === 'plan:1');
       const planContextText = planFile ? planFile.code : plan;
@@ -225,7 +241,7 @@ export default function AgentPlanMode() {
       const activeCode = mainFile ? mainFile.code : editorCode;
 
       const response = await window.electronAPI.aiBuild({
-        step: todoItems[idx].text,
+        step: listToUpdate[idx].text,
         planContext: planContextText,
         code: activeCode,
         board: selectedBoard.name,
@@ -238,9 +254,8 @@ export default function AgentPlanMode() {
         if (activeFileId === mainFile.id && editorInstanceRef.current) {
            editorInstanceRef.current.setValue(code);
         }
-        setTodoItems(prev => prev.map((item, i) =>
-          i === idx ? { ...item, done: true } : item
-        ));
+        listToUpdate[idx] = { ...listToUpdate[idx], done: true };
+        setTodoItems([...listToUpdate]);
       }
     } catch (e: any) {
       console.error(`Step ${idx + 1}: ${e.message}`);
@@ -248,11 +263,12 @@ export default function AgentPlanMode() {
     setBuildingIndex(null);
   };
 
-  const handleExecuteAll = async () => {
+  const handleExecuteAll = async (itemsToExecute?: Array<{text: string, done: boolean}>) => {
     setIsExecutingPlan(true);
-    for (let i = 0; i < todoItems.length; i++) {
-      if (todoItems[i].done) continue;
-      await handleBuildStep(i);
+    const activeList = itemsToExecute ? [...itemsToExecute] : [...todoItems];
+    for (let i = 0; i < activeList.length; i++) {
+      if (activeList[i].done) continue;
+      await handleBuildStep(i, activeList);
       // Small delay between steps
       await new Promise(r => setTimeout(r, 500));
     }
@@ -380,7 +396,7 @@ export default function AgentPlanMode() {
                   </div>
                   <button
                     className="agent-go-btn"
-                    onClick={handleExecuteAll}
+                    onClick={() => handleExecuteAll()}
                     disabled={isExecutingPlan || buildingIndex !== null || todoItems.every(i => i.done)}
                   >
                     {isExecutingPlan ? (

@@ -457,10 +457,8 @@ Output a Markdown plan with:
 2. Proposed Changes: Briefly summarize the modifications / new implementations to be made to the current code.
 3. Hardware requirements list (if applicable)
 4. Library dependencies
-5. Step-by-step implementation tasks formatted as: - [ ] Step description
-6. Wiring/pin assignment table
-
-Format all implementation steps as GitHub checkboxes: - [ ] Step`;
+5. Step-by-step implementation tasks (numbered list, e.g. 1., 2., 3.)
+6. Wiring/pin assignment table`;
 
   return withRetry(async () => {
     const result = await ai.models.generateContent({
@@ -491,6 +489,32 @@ ${code.slice(0, 1500)}
 \`\`\`
 
 Respond with ONLY the complete, compilable Arduino/C++ code in a single \`\`\`cpp block. The code should incorporate all previous steps and this new step. Include all necessary #include statements.`;
+
+  return withRetry(async () => {
+    const result = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: { systemInstruction: SYSTEM_PROMPT },
+    });
+    return result.text ?? '';
+  });
+});
+
+ipcMain.handle('ai:generateTodos', async (
+  _event: IpcMainInvokeEvent,
+  { planContext, board }: { planContext: string; board: string }
+) => {
+  const ai = getGenAI();
+
+  const prompt = `Based on the following approved implementation plan for **${board}**, extract ONLY the actionable build steps and format them as a markdown checklist.
+
+**Implementation Plan:**
+${planContext.slice(0, 3000)}
+
+**Format strictly as:**
+- [ ] Step 1 description
+- [ ] Step 2 description
+Do not add introductory or concluding text. Just the checkboxes.`;
 
   return withRetry(async () => {
     const result = await ai.models.generateContent({

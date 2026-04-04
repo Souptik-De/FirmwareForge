@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('ai:chat', args),
   aiPlan: (args: { description: string; code: string; board: string }) =>
     ipcRenderer.invoke('ai:plan', args),
+  aiGenerateTodos: (args: { planContext: string; board: string }) =>
+    ipcRenderer.invoke('ai:generateTodos', args),
   aiBuild: (args: { step: string; planContext: string; code: string; board: string }) =>
     ipcRenderer.invoke('ai:build', args),
   aiChatGuide: (args: { messages: Message[]; code: string; board: string }) =>

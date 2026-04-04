@@ -17,6 +17,7 @@ declare global {
       onMenuAction: (cb: (action: string) => void) => () => void;
       aiChat: (args: { messages: Message[]; code: string; board: string }) => Promise<string>;
       aiPlan: (args: { description: string; code: string; board: string }) => Promise<string>;
+      aiGenerateTodos: (args: { planContext: string; board: string }) => Promise<string>;
       aiBuild: (args: { step: string; planContext: string; code: string; board: string }) => Promise<string>;
       aiChatGuide: (args: { messages: Message[]; code: string; board: string }) => Promise<string>;
       aiFastBuild: (args: { request: string; code: string; board: string }) => Promise<string>;

@@ -2,6 +2,7 @@ import React, { useCallback } from 'react';
 import MonacoEditor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import { useApp } from '../AppContext';
+import MarkdownViewer from './MarkdownViewer';
 
 loader.config({ monaco });
 
@@ -20,6 +21,10 @@ export default function Editor() {
   const handleChange = useCallback((value: string | undefined) => {
     if (value !== undefined) setEditorCode(value);
   }, [setEditorCode]);
+
+  if (language === 'markdown') {
+    return <MarkdownViewer />;
+  }
 
   return (
     <div className="editor-container">
