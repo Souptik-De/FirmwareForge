@@ -4,7 +4,7 @@ import os from 'os';
 import fs from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import * as dotenv from 'dotenv';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI } from '@google/genai';
 
 // Load .env from project root (two levels up from .webpack/main in dev)
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -154,7 +154,23 @@ ipcMain.handle('arduino:ports', async () => {
 ipcMain.handle('arduino:compile', async (_event: IpcMainInvokeEvent, { fqbn, sketchPath }: { fqbn: string; sketchPath: string }) => {
   return new Promise((resolve) => {
     mainWindow?.webContents.send('output:data', `\n▶ Compiling for ${fqbn}...\n`);
-    const proc = spawn('arduino-cli', ['compile', '--fqbn', fqbn, sketchPath]);
+
+    // Arduino CLI requires the .ino file to be inside a folder with the same
+    // base name (e.g. my_sketch/my_sketch.ino). If the file doesn't match that
+    // layout, copy it into a temp directory with the correct structure.
+    let finalSketchPath = sketchPath;
+    if (fs.existsSync(sketchPath) && fs.statSync(sketchPath).isFile()) {
+      const sketchBaseName = path.basename(sketchPath, '.ino');
+      const parentDirName = path.basename(path.dirname(sketchPath));
+      if (parentDirName !== sketchBaseName) {
+        const tmpDir = path.join(os.tmpdir(), 'FirmwareForge', sketchBaseName);
+        fs.mkdirSync(tmpDir, { recursive: true });
+        fs.copyFileSync(sketchPath, path.join(tmpDir, `${sketchBaseName}.ino`));
+        finalSketchPath = tmpDir;
+      }
+    }
+
+    const proc = spawn('arduino-cli', ['compile', '--fqbn', fqbn, finalSketchPath]);
     let output = '';
     const onData = (d: Buffer) => {
       const text = d.toString();
@@ -178,7 +194,21 @@ ipcMain.handle('arduino:compile', async (_event: IpcMainInvokeEvent, { fqbn, ske
 ipcMain.handle('arduino:upload', async (_event: IpcMainInvokeEvent, { port, fqbn, sketchPath }: { port: string; fqbn: string; sketchPath: string }) => {
   return new Promise((resolve) => {
     mainWindow?.webContents.send('output:data', `\n▶ Uploading to ${port} (${fqbn})...\n`);
-    const proc = spawn('arduino-cli', ['upload', '-p', port, '--fqbn', fqbn, sketchPath]);
+
+    // Same folder-structure fix as compile
+    let finalSketchPath = sketchPath;
+    if (fs.existsSync(sketchPath) && fs.statSync(sketchPath).isFile()) {
+      const sketchBaseName = path.basename(sketchPath, '.ino');
+      const parentDirName = path.basename(path.dirname(sketchPath));
+      if (parentDirName !== sketchBaseName) {
+        const tmpDir = path.join(os.tmpdir(), 'FirmwareForge', sketchBaseName);
+        fs.mkdirSync(tmpDir, { recursive: true });
+        fs.copyFileSync(sketchPath, path.join(tmpDir, `${sketchBaseName}.ino`));
+        finalSketchPath = tmpDir;
+      }
+    }
+
+    const proc = spawn('arduino-cli', ['upload', '-p', port, '--fqbn', fqbn, finalSketchPath]);
     let output = '';
     const onData = (d: Buffer) => {
       const text = d.toString();
@@ -189,6 +219,91 @@ ipcMain.handle('arduino:upload', async (_event: IpcMainInvokeEvent, { port, fqbn
     proc.stderr.on('data', onData);
     proc.on('close', (code) => {
       const msg = code === 0 ? '\n✅ Upload successful!\n' : '\n❌ Upload failed.\n';
+      mainWindow?.webContents.send('output:data', msg);
+      resolve({ success: code === 0, output });
+    });
+    proc.on('error', (err) => {
+      mainWindow?.webContents.send('output:data', `\n❌ Error: ${err.message}\n`);
+      resolve({ success: false, output: err.message });
+    });
+  });
+});
+
+// ─── Board & Library Manager Handlers ─────────────────────────────────────────
+ipcMain.handle('arduino:coreSearch', async (_event: IpcMainInvokeEvent, { query }: { query: string }) => {
+  return new Promise((resolve) => {
+    const proc = spawn('arduino-cli', ['core', 'search', query, '--format', 'json']);
+    let output = '';
+    proc.stdout.on('data', (d: Buffer) => (output += d.toString()));
+    proc.stderr.on('data', () => {});
+    proc.on('close', () => {
+      try {
+        const parsed = JSON.parse(output);
+        resolve(Array.isArray(parsed) ? parsed : (parsed.platforms || []));
+      } catch {
+        resolve([]);
+      }
+    });
+    proc.on('error', () => resolve([]));
+  });
+});
+
+ipcMain.handle('arduino:coreInstall', async (_event: IpcMainInvokeEvent, { core }: { core: string }) => {
+  return new Promise((resolve) => {
+    mainWindow?.webContents.send('output:data', `\n▶ Installing board core: ${core}...\n`);
+    const proc = spawn('arduino-cli', ['core', 'install', core]);
+    let output = '';
+    const onData = (d: Buffer) => {
+      const text = d.toString();
+      output += text;
+      mainWindow?.webContents.send('output:data', text);
+    };
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('close', (code) => {
+      const msg = code === 0 ? '\n✅ Core installed successfully!\n' : '\n❌ Core installation failed.\n';
+      mainWindow?.webContents.send('output:data', msg);
+      resolve({ success: code === 0, output });
+    });
+    proc.on('error', (err) => {
+      mainWindow?.webContents.send('output:data', `\n❌ Error: ${err.message}\n`);
+      resolve({ success: false, output: err.message });
+    });
+  });
+});
+
+ipcMain.handle('arduino:libSearch', async (_event: IpcMainInvokeEvent, { query }: { query: string }) => {
+  return new Promise((resolve) => {
+    const proc = spawn('arduino-cli', ['lib', 'search', query, '--format', 'json']);
+    let output = '';
+    proc.stdout.on('data', (d: Buffer) => (output += d.toString()));
+    proc.stderr.on('data', () => {});
+    proc.on('close', () => {
+      try {
+        const parsed = JSON.parse(output);
+        resolve(Array.isArray(parsed) ? parsed : (parsed.libraries || []));
+      } catch {
+        resolve([]);
+      }
+    });
+    proc.on('error', () => resolve([]));
+  });
+});
+
+ipcMain.handle('arduino:libInstall', async (_event: IpcMainInvokeEvent, { library }: { library: string }) => {
+  return new Promise((resolve) => {
+    mainWindow?.webContents.send('output:data', `\n▶ Installing library: ${library}...\n`);
+    const proc = spawn('arduino-cli', ['lib', 'install', library]);
+    let output = '';
+    const onData = (d: Buffer) => {
+      const text = d.toString();
+      output += text;
+      mainWindow?.webContents.send('output:data', text);
+    };
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('close', (code) => {
+      const msg = code === 0 ? '\n✅ Library installed successfully!\n' : '\n❌ Library installation failed.\n';
       mainWindow?.webContents.send('output:data', msg);
       resolve({ success: code === 0, output });
     });
@@ -247,46 +362,69 @@ ipcMain.handle('serial:send', async (_event: IpcMainInvokeEvent, { data }: { dat
 });
 
 // ─── Gemini AI Handlers ───────────────────────────────────────────────────────
-const getGenAI = () => {
+const GEMINI_MODEL = 'gemini-2.5-flash';
+
+const getGenAI = (): GoogleGenAI => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'paste_your_key_here') {
     throw new Error('GEMINI_API_KEY not set. Please add it to your .env file.');
   }
-  return new GoogleGenerativeAI(apiKey);
+  return new GoogleGenAI({ apiKey });
 };
+
+// Retry wrapper with exponential backoff for 429 rate-limit errors
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      const is429 = err?.status === 429 ||
+        err?.message?.includes('429') ||
+        err?.message?.includes('Too Many Requests') ||
+        err?.message?.includes('quota');
+      if (is429 && attempt < maxRetries) {
+        const delay = Math.pow(2, attempt) * 2000 + Math.random() * 1000;
+        console.log(`[Gemini] Rate limited — retrying in ${Math.round(delay / 1000)}s (attempt ${attempt + 1}/${maxRetries})`);
+        await new Promise(r => setTimeout(r, delay));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('Unreachable');
+}
 
 ipcMain.handle('ai:chat', async (
   _event: IpcMainInvokeEvent,
   { messages, code, board }: { messages: Array<{ role: string; content: string }>; code: string; board: string }
 ) => {
-  const genAI = getGenAI();
-  const model = genAI.getGenerativeModel({
-    model: 'gemini-2.0-flash',
-    systemInstruction: SYSTEM_PROMPT,
-  });
+  const ai = getGenAI();
 
   const contextPrefix = `[Context — Board: ${board}]\n[Current Editor Code:]\n\`\`\`cpp\n${code.slice(0, 2000)}\n\`\`\`\n\n`;
 
   const history = messages.slice(0, -1).map((m) => ({
-    role: m.role === 'user' ? 'user' : 'model',
+    role: m.role === 'user' ? 'user' as const : 'model' as const,
     parts: [{ text: m.content }],
   }));
 
   const lastMsg = messages[messages.length - 1];
-  const chat = model.startChat({ history });
-  const result = await chat.sendMessage(contextPrefix + lastMsg.content);
-  return result.response.text();
+
+  return withRetry(async () => {
+    const chat = ai.chats.create({
+      model: GEMINI_MODEL,
+      config: { systemInstruction: SYSTEM_PROMPT },
+      history,
+    });
+    const result = await chat.sendMessage({ message: contextPrefix + lastMsg.content });
+    return result.text ?? '';
+  });
 });
 
 ipcMain.handle('ai:plan', async (
   _event: IpcMainInvokeEvent,
   { description, code, board }: { description: string; code: string; board: string }
 ) => {
-  const genAI = getGenAI();
-  const model = genAI.getGenerativeModel({
-    model: 'gemini-2.0-flash',
-    systemInstruction: SYSTEM_PROMPT,
-  });
+  const ai = getGenAI();
 
   const prompt = `Generate a detailed implementation plan for the following embedded project on **${board}**:
 
@@ -306,19 +444,21 @@ Output a Markdown plan with:
 
 Format all implementation steps as GitHub checkboxes: - [ ] Step`;
 
-  const result = await model.generateContent(prompt);
-  return result.response.text();
+  return withRetry(async () => {
+    const result = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: { systemInstruction: SYSTEM_PROMPT },
+    });
+    return result.text ?? '';
+  });
 });
 
 ipcMain.handle('ai:build', async (
   _event: IpcMainInvokeEvent,
   { step, planContext, code, board }: { step: string; planContext: string; code: string; board: string }
 ) => {
-  const genAI = getGenAI();
-  const model = genAI.getGenerativeModel({
-    model: 'gemini-2.0-flash',
-    systemInstruction: SYSTEM_PROMPT,
-  });
+  const ai = getGenAI();
 
   const prompt = `Implement this specific step for **${board}**:
 
@@ -334,6 +474,12 @@ ${code.slice(0, 1500)}
 
 Respond with ONLY the complete, compilable Arduino/C++ code in a single \`\`\`cpp block. The code should incorporate all previous steps and this new step. Include all necessary #include statements.`;
 
-  const result = await model.generateContent(prompt);
-  return result.response.text();
+  return withRetry(async () => {
+    const result = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: { systemInstruction: SYSTEM_PROMPT },
+    });
+    return result.text ?? '';
+  });
 });

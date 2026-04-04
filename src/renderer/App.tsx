@@ -5,9 +5,11 @@ import Editor from './components/Editor';
 import FileTabs from './components/FileTabs';
 import RightPanel from './components/RightPanel';
 import BottomPanel from './components/BottomPanel';
+import BoardManagerModal from './components/BoardManagerModal';
+import LibraryManagerModal from './components/LibraryManagerModal';
 
 const AppShell: React.FC = () => {
-  const { appendOutput, appendSerial } = useApp();
+  const { appendOutput, appendSerial, showBoardManager, showLibraryManager } = useApp();
 
   // Wire up IPC data streams
   useEffect(() => {
@@ -34,6 +36,10 @@ const AppShell: React.FC = () => {
         <RightPanel />
       </div>
       <BottomPanel />
+
+      {/* Modals */}
+      {showBoardManager && <BoardManagerModal />}
+      {showLibraryManager && <LibraryManagerModal />}
     </div>
   );
 };

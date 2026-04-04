@@ -39,11 +39,24 @@ const IconBolt = () => (
   </svg>
 );
 
+const IconBoardMgr = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+    <path d="M17 2H7a2 2 0 00-2 2v16a2 2 0 002 2h10a2 2 0 002-2V4a2 2 0 00-2-2zm-3 18H10v-1h4v1zm3-3H7V5h10v12z"/>
+  </svg>
+);
+
+const IconLibMgr = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+    <path d="M4 6H2v14a2 2 0 002 2h14v-2H4V6zm16-4H8a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V4a2 2 0 00-2-2zm0 14H8V4h12v12z"/>
+  </svg>
+);
+
 export default function Toolbar() {
   const { selectedBoard, setSelectedBoard, selectedPort, setSelectedPort,
           editorCode, setActiveBottomTab, appendOutput,
           handleNewSketch, handleOpenSketch,
-          activeFileId, setActiveFileId, setFiles } = useApp();
+          activeFileId, setActiveFileId, setFiles,
+          setShowBoardManager, setShowLibraryManager } = useApp();
 
   const [ports, setPorts]       = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -181,6 +194,26 @@ export default function Toolbar() {
         {refreshing
           ? <span className="spinner accent" style={{ width: 12, height: 12 }} />
           : <IconRefresh />}
+      </button>
+
+      <div className="toolbar-sep" />
+
+      <button
+        id="btn-board-manager"
+        className="toolbar-btn icon-btn"
+        onClick={() => setShowBoardManager(true)}
+        title="Board Manager — Install board platforms"
+      >
+        <IconBoardMgr />Boards
+      </button>
+
+      <button
+        id="btn-library-manager"
+        className="toolbar-btn icon-btn"
+        onClick={() => setShowLibraryManager(true)}
+        title="Library Manager — Search and install libraries"
+      >
+        <IconLibMgr />Libraries
       </button>
 
       <div className="toolbar-sep" />

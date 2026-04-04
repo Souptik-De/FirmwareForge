@@ -11,9 +11,12 @@ const SendIcon = () => (
 );
 
 export default function ChatTab() {
-  const { messages, setMessages, editorCode, selectedBoard, setActiveRightTab, setPlan } = useApp();
+  const { messages, setMessages, editorCode, selectedBoard, setActiveRightTab, setPlan,
+          suggestedLibraries, setSuggestedLibraries, setShowLibraryManager,
+          setActiveBottomTab, appendOutput } = useApp();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [installingLib, setInstallingLib] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -47,6 +50,31 @@ export default function ChatTab() {
       if (response.includes('- [ ]')) {
         setPlan(response);
       }
+
+      // Scan for #include statements and suggest library installs
+      const BUILTIN_LIBS = new Set([
+        'Arduino.h', 'Wire.h', 'SPI.h', 'EEPROM.h', 'SoftwareSerial.h',
+        'Servo.h', 'LiquidCrystal.h', 'SD.h', 'Ethernet.h', 'WiFi.h',
+        'HID.h', 'Keyboard.h', 'Mouse.h', 'USBHost.h',
+        'string.h', 'stdlib.h', 'stdio.h', 'math.h', 'stdint.h',
+        'avr/io.h', 'avr/interrupt.h', 'avr/pgmspace.h',
+      ]);
+      const includeRegex = /#include\s*[<"]([^>"]+)[>"]/g;
+      const foundLibs: string[] = [];
+      let match: RegExpExecArray | null;
+      while ((match = includeRegex.exec(response)) !== null) {
+        const header = match[1];
+        if (!BUILTIN_LIBS.has(header)) {
+          // Use the library name (before .h) as the install candidate
+          const libName = header.replace(/\.h$/, '').replace(/\//g, '_');
+          if (libName && !foundLibs.includes(libName)) {
+            foundLibs.push(libName);
+          }
+        }
+      }
+      if (foundLibs.length > 0) {
+        setSuggestedLibraries(foundLibs);
+      }
     } catch (e: any) {
       const errMsg: Message = {
         role: 'assistant',
@@ -73,8 +101,59 @@ export default function ChatTab() {
 
   const goToPlan = () => setActiveRightTab('plan');
 
+  const handleInstallLib = async (libName: string) => {
+    setInstallingLib(libName);
+    setActiveBottomTab('output');
+    try {
+      const result = await window.electronAPI.installLib({ library: libName });
+      if (result.success) {
+        setSuggestedLibraries(prev => prev.filter(l => l !== libName));
+      }
+    } catch (e: any) {
+      appendOutput(`\n❌ Error: ${e.message}\n`);
+    }
+    setInstallingLib(null);
+  };
+
+  const dismissSuggestions = () => setSuggestedLibraries([]);
+
   return (
     <div className="chat-container">
+      {/* Library install recommendation banner */}
+      {suggestedLibraries.length > 0 && (
+        <div className="lib-suggest-banner fade-in">
+          <div className="lib-suggest-header">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="var(--warning)">
+              <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/>
+            </svg>
+            <span>Libraries detected in generated code</span>
+            <button className="lib-suggest-dismiss" onClick={dismissSuggestions}>✕</button>
+          </div>
+          <div className="lib-suggest-list">
+            {suggestedLibraries.map(lib => (
+              <div key={lib} className="lib-suggest-chip">
+                <code>{lib}</code>
+                <button
+                  className="lib-suggest-install-btn"
+                  disabled={installingLib === lib}
+                  onClick={() => handleInstallLib(lib)}
+                >
+                  {installingLib === lib
+                    ? <><span className="spinner" style={{ width: 10, height: 10 }} /> Installing…</>
+                    : '📦 Install'}
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            className="lib-suggest-search-btn"
+            onClick={() => setShowLibraryManager(true)}
+          >
+            Open Library Manager →
+          </button>
+        </div>
+      )}
+
       <div className="chat-messages">
         {messages.length === 0 && !loading && (
           <div className="chat-empty fade-in">

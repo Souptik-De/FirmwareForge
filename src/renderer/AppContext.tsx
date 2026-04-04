@@ -48,6 +48,16 @@ interface AppState {
   setActiveRightTab: (t: 'chat' | 'plan' | 'todo') => void;
   activeBottomTab: 'output' | 'serial';
   setActiveBottomTab: (t: 'output' | 'serial') => void;
+
+  // Modals
+  showBoardManager: boolean;
+  setShowBoardManager: (v: boolean) => void;
+  showLibraryManager: boolean;
+  setShowLibraryManager: (v: boolean) => void;
+
+  // Library install suggestions
+  suggestedLibraries: string[];
+  setSuggestedLibraries: React.Dispatch<React.SetStateAction<string[]>>;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -148,6 +158,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeRightTab, setActiveRightTab] = useState<'chat' | 'plan' | 'todo'>('chat');
   const [activeBottomTab, setActiveBottomTab] = useState<'output' | 'serial'>('output');
 
+  const [showBoardManager, setShowBoardManager] = useState(false);
+  const [showLibraryManager, setShowLibraryManager] = useState(false);
+  const [suggestedLibraries, setSuggestedLibraries] = useState<string[]>([]);
+
   const appendOutput = useCallback((line: string) => {
     setOutputLines((prev) => [...prev, line]);
   }, []);
@@ -182,6 +196,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isSerialConnected, setIsSerialConnected,
       activeRightTab, setActiveRightTab,
       activeBottomTab, setActiveBottomTab,
+      showBoardManager, setShowBoardManager,
+      showLibraryManager, setShowLibraryManager,
+      suggestedLibraries, setSuggestedLibraries,
     }}>
       {children}
     </AppContext.Provider>

@@ -43,6 +43,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('ai:plan', args),
   aiBuild: (args: { step: string; planContext: string; code: string; board: string }) =>
     ipcRenderer.invoke('ai:build', args),
+
+  // Board & Library Manager
+  searchCores: (args: { query: string }) =>
+    ipcRenderer.invoke('arduino:coreSearch', args),
+  installCore: (args: { core: string }) =>
+    ipcRenderer.invoke('arduino:coreInstall', args),
+  searchLibs: (args: { query: string }) =>
+    ipcRenderer.invoke('arduino:libSearch', args),
+  installLib: (args: { library: string }) =>
+    ipcRenderer.invoke('arduino:libInstall', args),
+
   // Menu Actions
   onMenuAction: (cb: (action: string) => void) => {
     const handler = (_: unknown, action: string) => cb(action);
