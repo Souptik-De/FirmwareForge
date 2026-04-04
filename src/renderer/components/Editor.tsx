@@ -6,7 +6,12 @@ import { useApp } from '../AppContext';
 loader.config({ monaco });
 
 export default function Editor() {
-  const { editorCode, setEditorCode, editorInstanceRef } = useApp();
+  const { editorCode, setEditorCode, editorInstanceRef, files, activeFileId } = useApp();
+
+  const activeFile = files.find(f => f.id === activeFileId);
+  const language = activeFile?.name.endsWith('.md') ? 'markdown' :
+                   activeFile?.name.endsWith('.json') ? 'json' :
+                   'cpp';
 
   const handleMount = useCallback((editor: any) => {
     editorInstanceRef.current = editor;
@@ -20,7 +25,7 @@ export default function Editor() {
     <div className="editor-container">
       <MonacoEditor
         height="100%"
-        language="cpp"
+        language={language}
         value={editorCode}
         theme="vs-dark"
         onChange={handleChange}

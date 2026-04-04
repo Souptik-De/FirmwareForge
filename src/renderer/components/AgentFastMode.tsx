@@ -49,9 +49,12 @@ export default function AgentFastMode() {
         }
         setEditorCode(code);
 
+        // Strip the main generated code blocks from the conversational response
+        const cleanResponse = response.replace(/```(?:cpp|c|arduino)\n([\s\S]*?)```/g, '').trim();
+
         const successMsg: Message = {
           role: 'assistant',
-          content: `✅ **Code generated and loaded into editor.**\n\n${response}`,
+          content: `✅ **Code generated and loaded into editor.**\n\n${cleanResponse}`,
         };
         setFastMessages(prev => [...prev, successMsg]);
       } else {

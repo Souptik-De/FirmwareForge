@@ -13,12 +13,18 @@ function extractCppCode(response: string): string | null {
   return null;
 }
 
-function parseTodos(text: string): string[] {
+function parseTodos(text: string): { text: string, done: boolean }[] {
   const lines = text.split('\n');
   return lines
-    .filter(l => /^-\s+\[\s\]/.test(l.trim()))
-    .map(l => l.replace(/^-\s+\[\s\]\s*/, '').trim())
-    .filter(Boolean);
+    .filter(l => /^-\s+\[[ xX]\]/.test(l.trim()))
+    .map(l => {
+      const match = l.trim().match(/^-\s+\[([ xX])\]\s*(.*)/);
+      if (match) {
+        return { done: match[1].toLowerCase() === 'x', text: match[2].trim() };
+      }
+      return null;
+    })
+    .filter((v): v is { text: string, done: boolean } => v !== null);
 }
 
 function extractFileNames(text: string): string[] {
@@ -42,6 +48,7 @@ export default function AgentPlanMode() {
     todoItems, setTodoItems, isExecutingPlan, setIsExecutingPlan,
     editorCode, selectedBoard, editorInstanceRef, setEditorCode,
     suggestedLibraries, setSuggestedLibraries,
+    files, setFiles, activeFileId, setActiveFileId,
   } = useApp();
 
   const [input, setInput] = useState('');
@@ -57,13 +64,23 @@ export default function AgentPlanMode() {
 
   useEffect(() => { scrollToBottom(); }, [planMessages, loading]);
 
-  // Parse todos whenever plan changes
+  // Parse todos whenever plan changes (using the file content if possible)
   useEffect(() => {
-    if (plan) {
-      const steps = parseTodos(plan);
-      setTodoItems(steps.map(text => ({ text, done: false })));
+    const planFile = files.find(f => f.id === 'plan:1');
+    const planContentToParse = planFile ? planFile.code : plan;
+    if (planContentToParse) {
+      const parsedSteps = parseTodos(planContentToParse);
+      // Only reset todos if count changes or text changes significantly, to avoid losing 'done' state
+      setTodoItems(prev => {
+        const newTodos = parsedSteps.map(step => {
+          const existing = prev.find(p => p.text === step.text);
+          // If the markdown explicitly has [x], honor it. Otherwise use state if it was done via UI.
+          return { text: step.text, done: step.done || (existing ? existing.done : false) };
+        });
+        return newTodos;
+      });
     }
-  }, [plan, setTodoItems]);
+  }, [plan, files, setTodoItems]);
 
   const doneCount = todoItems.filter(i => i.done).length;
   const progress = todoItems.length ? (doneCount / todoItems.length) * 100 : 0;
@@ -79,36 +96,71 @@ export default function AgentPlanMode() {
     setLoading(true);
 
     try {
-      // If no plan yet, generate one. Otherwise, continue conversation.
       let response: string;
+      const cleanEditorCode = (files.find(f => f.name.endsWith('.ino') || f.name.endsWith('.cpp'))?.code) || editorCode;
+
       if (!plan) {
         response = await window.electronAPI.aiPlan({
           description: text,
-          code: editorCode,
+          code: cleanEditorCode,
           board: selectedBoard.name,
         });
+
+        const cleanResponseForChat = "I've drafted an Implementation Plan for you based on the current state of the code. I opened it in a new tab next to your code.\n\nPlease review it. You can edit the plan directly in the editor to add comments or tweak instructions.\n\nWhen you are ready, say `execute` or `implement` here to begin building.";
+        const assistantMsg: Message = { role: 'assistant', content: cleanResponseForChat };
+        setPlanMessages(prev => [...prev, assistantMsg]);
+
         setPlan(response);
+
+        // Open implementation plan in a new tab
+        if (!files.find(f => f.id === 'plan:1')) {
+          setFiles(prev => [...prev, { id: 'plan:1', name: 'Implementation Plan.md', code: response }]);
+        } else {
+          setFiles(prev => prev.map(f => f.id === 'plan:1' ? { ...f, code: response } : f));
+        }
+        setActiveFileId('plan:1');
+
       } else {
-        // Continue conversation with context of existing plan
+        // Continue conversation with current plan
+        const planFile = files.find(f => f.id === 'plan:1');
+        const currentPlanContext = planFile ? planFile.code : plan;
+
         response = await window.electronAPI.aiChat({
           messages: newMessages.map(m => ({
             role: m.role,
             content: m.role === 'user' && m === userMsg
-              ? `[Existing plan context]\n${plan.slice(0, 1500)}\n\n[User request]\n${m.content}`
+              ? `[Existing plan context]\n${currentPlanContext.slice(0, 1500)}\n\n[User request]\n${m.content}`
               : m.content,
           })),
-          code: editorCode,
+          code: cleanEditorCode,
           board: selectedBoard.name,
         });
 
-        // If the response contains updated plan steps, update the plan
+        const assistantMsg: Message = { 
+           role: 'assistant', 
+           content: response.includes('- [ ]') 
+             ? "I've updated the Implementation Plan. Please review it in the editor tab, then say `execute` when you're ready." 
+             : response.replace(/```(?:cpp|c|arduino)\n([\s\S]*?)```/g, '').trim() 
+        };
+        setPlanMessages(prev => [...prev, assistantMsg]);
+
         if (response.includes('- [ ]')) {
           setPlan(response);
+          setFiles(prev => prev.map(f => f.id === 'plan:1' ? { ...f, code: response } : f));
+          setActiveFileId('plan:1');
+        } else {
+          // Check if user says something to execute the plan
+          const lowercaseText = text.toLowerCase();
+          if (lowercaseText.includes('go') || lowercaseText.includes('approve') || lowercaseText.includes('execute') || lowercaseText.includes('implement')) {
+             setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Starting execution of the remaining tasks on the Todo list...' }]);
+             if (todoItems.length > 0 && !todoItems.every(i => i.done)) {
+               handleExecuteAll();
+             } else {
+               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Hold on, either there are no Todo items found or they are all completed! Check your Implementation Plan file to ensure you have `- [ ]` steps.' }]);
+             }
+          }
         }
       }
-
-      const assistantMsg: Message = { role: 'assistant', content: response };
-      setPlanMessages(prev => [...prev, assistantMsg]);
 
       // Scan for #include statements
       const BUILTIN_LIBS = new Set([
@@ -166,19 +218,26 @@ export default function AgentPlanMode() {
   const handleBuildStep = async (idx: number) => {
     setBuildingIndex(idx);
     try {
+      const planFile = files.find(f => f.id === 'plan:1');
+      const planContextText = planFile ? planFile.code : plan;
+
+      const mainFile = files.find(f => f.name.endsWith('.ino') || f.name.endsWith('.cpp'));
+      const activeCode = mainFile ? mainFile.code : editorCode;
+
       const response = await window.electronAPI.aiBuild({
         step: todoItems[idx].text,
-        planContext: plan,
-        code: editorCode,
+        planContext: planContextText,
+        code: activeCode,
         board: selectedBoard.name,
       });
 
       const code = extractCppCode(response);
-      if (code) {
-        if (editorInstanceRef.current) {
-          editorInstanceRef.current.setValue(code);
+      if (code && mainFile) {
+        // Update main file instead of just whatever is active
+        setFiles(prev => prev.map(f => f.id === mainFile.id ? { ...f, code } : f));
+        if (activeFileId === mainFile.id && editorInstanceRef.current) {
+           editorInstanceRef.current.setValue(code);
         }
-        setEditorCode(code);
         setTodoItems(prev => prev.map((item, i) =>
           i === idx ? { ...item, done: true } : item
         ));
@@ -201,8 +260,10 @@ export default function AgentPlanMode() {
   };
 
   const detectedFiles = useMemo(() => {
-    return plan ? extractFileNames(plan) : [];
-  }, [plan]);
+    const planFile = files.find(f => f.id === 'plan:1');
+    const planContentToParse = planFile ? planFile.code : plan;
+    return planContentToParse ? extractFileNames(planContentToParse) : [];
+  }, [plan, files]);
 
   return (
     <div className="chat-container">
@@ -292,10 +353,22 @@ export default function AgentPlanMode() {
             </div>
 
             {activeInlineTab === 'plan' && (
-              <div className="agent-plan-body">
-                <div className="plan-md">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{plan}</ReactMarkdown>
+              <div className="agent-plan-body" style={{ padding: '16px', color: 'var(--text-secondary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
+                  </svg>
+                  <strong>Implementation Plan Active</strong>
                 </div>
+                <p>The detailed Implementation Plan has been opened as a file tab next to your code.</p>
+                <p style={{ marginTop: '8px' }}>You can review and aggressively edit the plan there. Once you are happy with the steps, review the To Do tab here and hit <strong>Go</strong> (or just say "approve" in chat) to start building.</p>
+                <button
+                  className="agent-go-btn"
+                  style={{ marginTop: '16px', background: 'rgba(255,255,255,0.1)' }}
+                  onClick={() => setActiveFileId('plan:1')}
+                >
+                  View Plan File
+                </button>
               </div>
             )}
 

@@ -443,21 +443,22 @@ ipcMain.handle('ai:plan', async (
 ) => {
   const ai = getGenAI();
 
-  const prompt = `Generate a detailed implementation plan for the following embedded project on **${board}**:
+const prompt = `Generate a detailed implementation plan for the following embedded project on **${board}**:
 
 "${description}"
 
-Current code context:
+Current code context (Analyze this carefully before writing the plan):
 \`\`\`cpp
 ${code.slice(0, 1500)}
 \`\`\`
 
 Output a Markdown plan with:
-1. A brief project overview
-2. Hardware requirements list
-3. Library dependencies
-4. Step-by-step implementation tasks formatted as: - [ ] Step description
-5. Wiring/pin assignment table
+1. A brief project overview: Explain what the code will do and how it achieves the goal.
+2. Proposed Changes: Briefly summarize the modifications / new implementations to be made to the current code.
+3. Hardware requirements list (if applicable)
+4. Library dependencies
+5. Step-by-step implementation tasks formatted as: - [ ] Step description
+6. Wiring/pin assignment table
 
 Format all implementation steps as GitHub checkboxes: - [ ] Step`;
 
