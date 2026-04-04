@@ -3,7 +3,7 @@ import { AppProvider, useApp } from './AppContext';
 import Toolbar from './components/Toolbar';
 import Editor from './components/Editor';
 import FileTabs from './components/FileTabs';
-import RightPanel from './components/RightPanel';
+import AgentPanel from './components/AgentPanel';
 import BottomPanel from './components/BottomPanel';
 import BoardManagerModal from './components/BoardManagerModal';
 import LibraryManagerModal from './components/LibraryManagerModal';
@@ -29,13 +29,15 @@ const AppShell: React.FC = () => {
     <div className="app">
       <Toolbar />
       <div className="main-content">
-        <div className="editor-area" style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <FileTabs />
-          <Editor />
+        <div className="editor-pane">
+          <div className="editor-area">
+            <FileTabs />
+            <Editor />
+          </div>
+          <BottomPanel />
         </div>
-        <RightPanel />
+        <AgentPanel />
       </div>
-      <BottomPanel />
 
       {/* Modals */}
       {showBoardManager && <BoardManagerModal />}

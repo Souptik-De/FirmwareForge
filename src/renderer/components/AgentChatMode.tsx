@@ -4,14 +4,8 @@ import remarkGfm from 'remark-gfm';
 import { useApp } from '../AppContext';
 import type { Message } from '../types.d';
 
-const SendIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-    <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-  </svg>
-);
-
-export default function ChatTab() {
-  const { messages, setMessages, editorCode, selectedBoard, setActiveRightTab, setPlan,
+export default function AgentChatMode() {
+  const { chatMessages, setChatMessages, editorCode, selectedBoard,
           suggestedLibraries, setSuggestedLibraries, setShowLibraryManager,
           setActiveBottomTab, appendOutput } = useApp();
   const [input, setInput] = useState('');
@@ -24,66 +18,36 @@ export default function ChatTab() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  useEffect(() => { scrollToBottom(); }, [messages, loading]);
+  useEffect(() => { scrollToBottom(); }, [chatMessages, loading]);
 
   const handleSend = useCallback(async () => {
     const text = input.trim();
     if (!text || loading) return;
 
     const userMsg: Message = { role: 'user', content: text };
-    const newMessages = [...messages, userMsg];
-    setMessages(newMessages);
+    const newMessages = [...chatMessages, userMsg];
+    setChatMessages(newMessages);
     setInput('');
     setLoading(true);
 
     try {
-      const response = await window.electronAPI.aiChat({
+      const response = await window.electronAPI.aiChatGuide({
         messages: newMessages,
         code: editorCode,
         board: selectedBoard.name,
       });
 
       const assistantMsg: Message = { role: 'assistant', content: response };
-      setMessages(prev => [...prev, assistantMsg]);
-
-      // Auto-detect if response contains a plan, offer to push to Plan tab
-      if (response.includes('- [ ]')) {
-        setPlan(response);
-      }
-
-      // Scan for #include statements and suggest library installs
-      const BUILTIN_LIBS = new Set([
-        'Arduino.h', 'Wire.h', 'SPI.h', 'EEPROM.h', 'SoftwareSerial.h',
-        'Servo.h', 'LiquidCrystal.h', 'SD.h', 'Ethernet.h', 'WiFi.h',
-        'HID.h', 'Keyboard.h', 'Mouse.h', 'USBHost.h',
-        'string.h', 'stdlib.h', 'stdio.h', 'math.h', 'stdint.h',
-        'avr/io.h', 'avr/interrupt.h', 'avr/pgmspace.h',
-      ]);
-      const includeRegex = /#include\s*[<"]([^>"]+)[>"]/g;
-      const foundLibs: string[] = [];
-      let match: RegExpExecArray | null;
-      while ((match = includeRegex.exec(response)) !== null) {
-        const header = match[1];
-        if (!BUILTIN_LIBS.has(header)) {
-          // Use the library name (before .h) as the install candidate
-          const libName = header.replace(/\.h$/, '').replace(/\//g, '_');
-          if (libName && !foundLibs.includes(libName)) {
-            foundLibs.push(libName);
-          }
-        }
-      }
-      if (foundLibs.length > 0) {
-        setSuggestedLibraries(foundLibs);
-      }
+      setChatMessages(prev => [...prev, assistantMsg]);
     } catch (e: any) {
       const errMsg: Message = {
         role: 'assistant',
         content: `❌ **Error:** ${e.message}\n\nMake sure your GEMINI_API_KEY is set in the .env file.`,
       };
-      setMessages(prev => [...prev, errMsg]);
+      setChatMessages(prev => [...prev, errMsg]);
     }
     setLoading(false);
-  }, [input, loading, messages, editorCode, selectedBoard, setMessages, setPlan]);
+  }, [input, loading, chatMessages, editorCode, selectedBoard, setChatMessages]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -98,8 +62,6 @@ export default function ChatTab() {
     ta.style.height = 'auto';
     ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
   };
-
-  const goToPlan = () => setActiveRightTab('plan');
 
   const handleInstallLib = async (libName: string) => {
     setInstallingLib(libName);
@@ -155,27 +117,33 @@ export default function ChatTab() {
       )}
 
       <div className="chat-messages">
-        {messages.length === 0 && !loading && (
+        {chatMessages.length === 0 && !loading && (
           <div className="chat-empty fade-in">
             <div className="chat-empty-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+                <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/>
               </svg>
             </div>
-            <h3>FirmwareForge AI</h3>
-            <p>Describe your hardware project. I'll help you plan, wire, and code it for {selectedBoard.name}.</p>
+            <h3>Chat Mode</h3>
+            <p>I'll guide you through building your project on <strong>{selectedBoard.name}</strong> — explaining concepts, wiring, and logic step-by-step.</p>
+            <div className="chat-mode-badge">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>
+              </svg>
+              Guidance only — I won't write code for you
+            </div>
             <div style={{ marginTop: 8, fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.8 }}>
-              <div>💡 "Control a servo with an ultrasonic sensor"</div>
-              <div>💡 "Read DHT22 temperature and send via MQTT"</div>
-              <div>💡 "PID motor control with encoder feedback"</div>
+              <div>💡 "How do I connect a servo to an ESP32?"</div>
+              <div>💡 "Explain PID control for motor regulation"</div>
+              <div>💡 "What sensor should I use for distance?"</div>
             </div>
           </div>
         )}
 
-        {messages.map((msg, i) => (
+        {chatMessages.map((msg, i) => (
           <div key={i} className={`message-row ${msg.role} fade-in`}>
             <div className="message-label">
-              {msg.role === 'user' ? 'You' : '⚡ FirmwareForge AI'}
+              {msg.role === 'user' ? 'You' : '💬 Guide'}
             </div>
             <div className={`message-bubble ${msg.role}`}>
               {msg.role === 'assistant' ? (
@@ -186,30 +154,12 @@ export default function ChatTab() {
                 msg.content
               )}
             </div>
-            {msg.role === 'assistant' && msg.content.includes('- [ ]') && (
-              <button
-                onClick={goToPlan}
-                style={{
-                  marginTop: 4,
-                  fontSize: 11,
-                  color: 'var(--accent)',
-                  background: 'var(--accent-dim)',
-                  border: '1px solid var(--accent)',
-                  borderRadius: 'var(--radius-sm)',
-                  padding: '3px 10px',
-                  cursor: 'pointer',
-                  fontFamily: 'var(--font-ui)',
-                }}
-              >
-                📋 View in Plan tab →
-              </button>
-            )}
           </div>
         ))}
 
         {loading && (
           <div className="message-row assistant fade-in">
-            <div className="message-label">⚡ FirmwareForge AI</div>
+            <div className="message-label">💬 Guide</div>
             <div className="typing-indicator">
               <div className="typing-dot" />
               <div className="typing-dot" />
@@ -236,7 +186,7 @@ export default function ChatTab() {
             value={input}
             onChange={adjustTextarea}
             onKeyDown={handleKeyDown}
-            placeholder="Describe your hardware project… (Enter to send, Shift+Enter for newline)"
+            placeholder="Ask about hardware, wiring, concepts… (Enter to send)"
             rows={1}
             disabled={loading}
           />
@@ -247,7 +197,11 @@ export default function ChatTab() {
             disabled={loading || !input.trim()}
             title="Send (Enter)"
           >
-            {loading ? <span className="spinner" /> : <SendIcon />}
+            {loading ? <span className="spinner" /> : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+              </svg>
+            )}
           </button>
         </div>
       </div>

@@ -3,6 +3,9 @@ import React, { createContext, useContext, useState, useRef, useCallback, useEff
 export type Message = { role: 'user' | 'assistant'; content: string };
 export interface BoardOption { name: string; fqbn: string; }
 export interface AppFile { id: string; name: string; code: string; }
+export interface TodoItem { text: string; done: boolean; }
+
+export type AgentMode = 'chat' | 'planning' | 'fast';
 
 interface AppState {
   // Editor & Files
@@ -23,13 +26,27 @@ interface AppState {
   selectedPort: string;
   setSelectedPort: (p: string) => void;
 
-  // Chat
-  messages: Message[];
-  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  // Agent Mode
+  agentMode: AgentMode;
+  setAgentMode: (m: AgentMode) => void;
 
-  // Plan
+  // Chat (guidance mode)
+  chatMessages: Message[];
+  setChatMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+
+  // Planning mode
+  planMessages: Message[];
+  setPlanMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   plan: string;
   setPlan: (p: string) => void;
+  todoItems: TodoItem[];
+  setTodoItems: React.Dispatch<React.SetStateAction<TodoItem[]>>;
+  isExecutingPlan: boolean;
+  setIsExecutingPlan: (v: boolean) => void;
+
+  // Fast mode
+  fastMessages: Message[];
+  setFastMessages: React.Dispatch<React.SetStateAction<Message[]>>;
 
   // Output log
   outputLines: string[];
@@ -43,9 +60,7 @@ interface AppState {
   isSerialConnected: boolean;
   setIsSerialConnected: (v: boolean) => void;
 
-  // Active tabs
-  activeRightTab: 'chat' | 'plan' | 'todo';
-  setActiveRightTab: (t: 'chat' | 'plan' | 'todo') => void;
+  // Active bottom tab
   activeBottomTab: 'output' | 'serial';
   setActiveBottomTab: (t: 'output' | 'serial') => void;
 
@@ -63,7 +78,7 @@ interface AppState {
 const AppContext = createContext<AppState | null>(null);
 
 const DEFAULT_SKETCH = `// FirmwareForge — AI-Native Arduino IDE
-// Start coding or use Chat tab to describe your project
+// Start coding or use the Agent panel to describe your project
 
 #include <Arduino.h>
 
@@ -144,8 +159,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [selectedPort, setSelectedPort] = useState('');
 
-  const [messages, setMessages] = useState<Message[]>([]);
+  // Agent state
+  const [agentMode, setAgentMode] = useState<AgentMode>('planning');
+  const [chatMessages, setChatMessages] = useState<Message[]>([]);
+  const [planMessages, setPlanMessages] = useState<Message[]>([]);
+  const [fastMessages, setFastMessages] = useState<Message[]>([]);
   const [plan, setPlan] = useState('');
+  const [todoItems, setTodoItems] = useState<TodoItem[]>([]);
+  const [isExecutingPlan, setIsExecutingPlan] = useState(false);
 
   const [outputLines, setOutputLines] = useState<string[]>([
     '▶ FirmwareForge ready. Select a board and port to compile.',
@@ -155,7 +176,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ]);
   const [isSerialConnected, setIsSerialConnected] = useState(false);
 
-  const [activeRightTab, setActiveRightTab] = useState<'chat' | 'plan' | 'todo'>('chat');
   const [activeBottomTab, setActiveBottomTab] = useState<'output' | 'serial'>('output');
 
   const [showBoardManager, setShowBoardManager] = useState(false);
@@ -189,12 +209,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       editorInstanceRef,
       selectedBoard, setSelectedBoard,
       selectedPort, setSelectedPort,
-      messages, setMessages,
+      agentMode, setAgentMode,
+      chatMessages, setChatMessages,
+      planMessages, setPlanMessages,
+      fastMessages, setFastMessages,
       plan, setPlan,
+      todoItems, setTodoItems,
+      isExecutingPlan, setIsExecutingPlan,
       outputLines, appendOutput, clearOutput,
       serialLines, appendSerial, clearSerial,
       isSerialConnected, setIsSerialConnected,
-      activeRightTab, setActiveRightTab,
       activeBottomTab, setActiveBottomTab,
       showBoardManager, setShowBoardManager,
       showLibraryManager, setShowLibraryManager,
