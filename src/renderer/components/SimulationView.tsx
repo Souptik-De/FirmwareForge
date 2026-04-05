@@ -18,7 +18,7 @@ type Connection = any; // Can be [string, string, string, unknown[]] or { from, 
 // Normalize a connection entry to { from, to, color } regardless of format
 function normalizeConnection(conn: any): { from: string; to: string; color: string } | null {
   if (!conn) return null;
-  
+
   // Array format: ["partA:pin", "partB:pin", "color", []]
   if (Array.isArray(conn)) {
     if (conn.length >= 2) {
@@ -26,7 +26,7 @@ function normalizeConnection(conn: any): { from: string; to: string; color: stri
     }
     return null;
   }
-  
+
   // Object format: { from: "...", to: "...", color: "..." }
   if (typeof conn === 'object') {
     const from = conn.from || conn.source || conn.a || conn.start || '';
@@ -34,63 +34,63 @@ function normalizeConnection(conn: any): { from: string; to: string; color: stri
     const color = conn.color || conn.colour || '';
     if (from && to) return { from: String(from), to: String(to), color: String(color) };
   }
-  
+
   return null;
 }
 
 // ─── Map wokwi part types to their custom element tag names ──────────────────
 const TYPE_TO_TAG: Record<string, string> = {
-  'wokwi-arduino-uno':       'wokwi-arduino-uno',
-  'wokwi-arduino-mega':      'wokwi-arduino-mega',
-  'wokwi-arduino-nano':      'wokwi-arduino-nano',
-  'wokwi-esp32-devkit-v1':   'wokwi-esp32-devkit-v1',
-  'wokwi-led':               'wokwi-led',
-  'wokwi-rgb-led':           'wokwi-rgb-led',
-  'wokwi-neopixel':          'wokwi-neopixel',
-  'wokwi-resistor':          'wokwi-resistor',
-  'wokwi-pushbutton':        'wokwi-pushbutton',
-  'wokwi-buzzer':            'wokwi-buzzer',
-  'wokwi-servo':             'wokwi-servo',
-  'wokwi-lcd1602':           'wokwi-lcd1602',
-  'wokwi-lcd2004':           'wokwi-lcd2004',
-  'wokwi-7segment':          'wokwi-7segment',
-  'wokwi-dht22':             'wokwi-dht22',
-  'wokwi-hc-sr04':           'wokwi-hc-sr04',
-  'wokwi-potentiometer':     'wokwi-potentiometer',
-  'wokwi-ir-receiver':       'wokwi-ir-receiver',
-  'wokwi-ir-remote':         'wokwi-ir-remote',
-  'wokwi-led-bar-graph':     'wokwi-led-bar-graph',
-  'wokwi-dip-switch-8':      'wokwi-dip-switch-8',
-  'wokwi-membrane-keypad':   'wokwi-membrane-keypad',
-  'wokwi-ds1307':            'wokwi-ds1307',
-  'wokwi-stepper-motor':     'wokwi-biaxial-stepper',
+  'wokwi-arduino-uno': 'wokwi-arduino-uno',
+  'wokwi-arduino-mega': 'wokwi-arduino-mega',
+  'wokwi-arduino-nano': 'wokwi-arduino-nano',
+  'wokwi-esp32-devkit-v1': 'wokwi-esp32-devkit-v1',
+  'wokwi-led': 'wokwi-led',
+  'wokwi-rgb-led': 'wokwi-rgb-led',
+  'wokwi-neopixel': 'wokwi-neopixel',
+  'wokwi-resistor': 'wokwi-resistor',
+  'wokwi-pushbutton': 'wokwi-pushbutton',
+  'wokwi-buzzer': 'wokwi-buzzer',
+  'wokwi-servo': 'wokwi-servo',
+  'wokwi-lcd1602': 'wokwi-lcd1602',
+  'wokwi-lcd2004': 'wokwi-lcd2004',
+  'wokwi-7segment': 'wokwi-7segment',
+  'wokwi-dht22': 'wokwi-dht22',
+  'wokwi-hc-sr04': 'wokwi-hc-sr04',
+  'wokwi-potentiometer': 'wokwi-potentiometer',
+  'wokwi-ir-receiver': 'wokwi-ir-receiver',
+  'wokwi-ir-remote': 'wokwi-ir-remote',
+  'wokwi-led-bar-graph': 'wokwi-led-bar-graph',
+  'wokwi-dip-switch-8': 'wokwi-dip-switch-8',
+  'wokwi-membrane-keypad': 'wokwi-membrane-keypad',
+  'wokwi-ds1307': 'wokwi-ds1307',
+  'wokwi-stepper-motor': 'wokwi-biaxial-stepper',
   'wokwi-pir-motion-sensor': 'wokwi-pir-motion-sensor',
-  'wokwi-photoresistor':     'wokwi-photoresistor-sensor',
+  'wokwi-photoresistor': 'wokwi-photoresistor-sensor',
   'wokwi-slide-potentiometer': 'wokwi-slide-potentiometer',
-  'wokwi-rotary-dialer':     'wokwi-rotary-dialer',
-  'wokwi-neopixel-matrix':   'wokwi-neopixel-matrix',
-  'wokwi-led-ring':          'wokwi-led-ring',
+  'wokwi-rotary-dialer': 'wokwi-rotary-dialer',
+  'wokwi-neopixel-matrix': 'wokwi-neopixel-matrix',
+  'wokwi-led-ring': 'wokwi-led-ring',
 };
 
 // Rough bounding box estimates for layout
 const PART_SIZE: Record<string, { w: number; h: number }> = {
-  'wokwi-arduino-uno':  { w: 280, h: 200 },
+  'wokwi-arduino-uno': { w: 280, h: 200 },
   'wokwi-arduino-mega': { w: 340, h: 200 },
   'wokwi-arduino-nano': { w: 200, h: 100 },
   'wokwi-esp32-devkit-v1': { w: 200, h: 130 },
-  'wokwi-led':          { w: 40,  h: 60  },
-  'wokwi-rgb-led':      { w: 50,  h: 60  },
-  'wokwi-resistor':     { w: 100, h: 30  },
-  'wokwi-pushbutton':   { w: 60,  h: 60  },
-  'wokwi-buzzer':       { w: 60,  h: 60  },
-  'wokwi-servo':        { w: 120, h: 60  },
-  'wokwi-lcd1602':      { w: 300, h: 120 },
-  'wokwi-lcd2004':      { w: 340, h: 140 },
-  'wokwi-dht22':        { w: 60,  h: 80  },
-  'wokwi-hc-sr04':      { w: 140, h: 80  },
-  'wokwi-potentiometer':{ w: 80,  h: 80  },
-  'wokwi-7segment':     { w: 80,  h: 100 },
-  'wokwi-neopixel':     { w: 40,  h: 40  },
+  'wokwi-led': { w: 40, h: 60 },
+  'wokwi-rgb-led': { w: 50, h: 60 },
+  'wokwi-resistor': { w: 100, h: 30 },
+  'wokwi-pushbutton': { w: 60, h: 60 },
+  'wokwi-buzzer': { w: 60, h: 60 },
+  'wokwi-servo': { w: 120, h: 60 },
+  'wokwi-lcd1602': { w: 300, h: 120 },
+  'wokwi-lcd2004': { w: 340, h: 140 },
+  'wokwi-dht22': { w: 60, h: 80 },
+  'wokwi-hc-sr04': { w: 140, h: 80 },
+  'wokwi-potentiometer': { w: 80, h: 80 },
+  'wokwi-7segment': { w: 80, h: 100 },
+  'wokwi-neopixel': { w: 40, h: 40 },
 };
 
 const DEFAULT_SIZE = { w: 100, h: 60 };
@@ -204,12 +204,12 @@ const KNOWN_PIN_OFFSETS: Record<string, Record<string, { xFrac: number; yFrac: n
   'wokwi-dht22': {
     'VCC': { xFrac: 0.25, yFrac: 1 },
     'SDA': { xFrac: 0.50, yFrac: 1 },
-    'NC':  { xFrac: 0.50, yFrac: 1 },
+    'NC': { xFrac: 0.50, yFrac: 1 },
     'GND': { xFrac: 0.75, yFrac: 1 },
   },
   'wokwi-servo': {
     'PWM': { xFrac: 0.3, yFrac: 1 },
-    'V+':  { xFrac: 0.5, yFrac: 1 },
+    'V+': { xFrac: 0.5, yFrac: 1 },
     'GND': { xFrac: 0.7, yFrac: 1 },
   },
   'wokwi-buzzer': {
@@ -224,16 +224,16 @@ const KNOWN_PIN_OFFSETS: Record<string, Record<string, { xFrac: number; yFrac: n
   'wokwi-lcd1602': {
     'VSS': { xFrac: 0.05, yFrac: 1 },
     'VDD': { xFrac: 0.10, yFrac: 1 },
-    'V0':  { xFrac: 0.15, yFrac: 1 },
-    'RS':  { xFrac: 0.20, yFrac: 1 },
-    'RW':  { xFrac: 0.25, yFrac: 1 },
-    'E':   { xFrac: 0.30, yFrac: 1 },
-    'D4':  { xFrac: 0.50, yFrac: 1 },
-    'D5':  { xFrac: 0.55, yFrac: 1 },
-    'D6':  { xFrac: 0.60, yFrac: 1 },
-    'D7':  { xFrac: 0.65, yFrac: 1 },
-    'A':   { xFrac: 0.85, yFrac: 1 },
-    'K':   { xFrac: 0.90, yFrac: 1 },
+    'V0': { xFrac: 0.15, yFrac: 1 },
+    'RS': { xFrac: 0.20, yFrac: 1 },
+    'RW': { xFrac: 0.25, yFrac: 1 },
+    'E': { xFrac: 0.30, yFrac: 1 },
+    'D4': { xFrac: 0.50, yFrac: 1 },
+    'D5': { xFrac: 0.55, yFrac: 1 },
+    'D6': { xFrac: 0.60, yFrac: 1 },
+    'D7': { xFrac: 0.65, yFrac: 1 },
+    'A': { xFrac: 0.85, yFrac: 1 },
+    'K': { xFrac: 0.90, yFrac: 1 },
     'GND': { xFrac: 0.05, yFrac: 1 },
     'VCC': { xFrac: 0.10, yFrac: 1 },
     'SDA': { xFrac: 0.20, yFrac: 1 },
@@ -245,27 +245,27 @@ const KNOWN_PIN_OFFSETS: Record<string, Record<string, { xFrac: number; yFrac: n
 function getFallbackPinPos(partType: string, pinName: string, partLeft: number, partTop: number): { cx: number; cy: number } | null {
   const offsets = KNOWN_PIN_OFFSETS[partType];
   if (!offsets) return null;
-  
+
   // Try exact match first
   let offset = offsets[pinName];
-  
+
   // Try case-insensitive
   if (!offset) {
     const key = Object.keys(offsets).find(k => k.toLowerCase() === pinName.toLowerCase());
     if (key) offset = offsets[key];
   }
-  
+
   // Try without trailing numbers (e.g., GND.1 -> GND)
   if (!offset && pinName.includes('.')) {
     const base = pinName.split('.')[0];
     offset = offsets[base];
   }
-  
+
   // Try adding 'D' prefix for bare numbers (e.g., '26' -> 'D26')
   if (!offset && /^\d+$/.test(pinName)) {
     offset = offsets['D' + pinName] || offsets['GPIO' + pinName];
   }
-  
+
   // Try removing 'D' or 'GPIO' prefix
   if (!offset && pinName.startsWith('D')) {
     offset = offsets[pinName.slice(1)];
@@ -273,9 +273,9 @@ function getFallbackPinPos(partType: string, pinName: string, partLeft: number, 
   if (!offset && pinName.startsWith('GPIO')) {
     offset = offsets[pinName.slice(4)] || offsets['D' + pinName.slice(4)];
   }
-  
+
   if (!offset) return null;
-  
+
   const size = getPartSize(partType);
   return {
     cx: partLeft + offset.xFrac * size.w,
@@ -294,14 +294,14 @@ function computeLayout(parts: Part[]): Part[] {
   const cols = 3;
   const colWidth = 350;
   const rowHeight = 250;
-  
+
   return parts.map((p, i) => {
     const size = getPartSize(p.type);
-    
+
     // Calculate cell center
     const bx = (i % cols) * colWidth + colWidth / 2;
     const by = Math.floor(i / cols) * rowHeight + rowHeight / 2;
-    
+
     return {
       ...p,
       left: bx - size.w / 2,
@@ -352,7 +352,7 @@ function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId:
     Promise.resolve().then(async () => {
       // Give the lit element time to initialize
       if (el.updateComplete) await el.updateComplete;
-      
+
       setTimeout(() => {
         if (el.pinInfo) {
           setLocalPins(el.pinInfo);
@@ -378,7 +378,7 @@ function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId:
     >
       <div ref={containerRef} className="wokwi-part-element" />
       <div className="wokwi-part-label">{part.id}</div>
-      
+
       {/* Pin overlay points */}
       {localPins.map(pin => (
         <div
@@ -425,48 +425,48 @@ function WireOverlay({ connections, parts, partMap }: {
   // findPin: given a ref like "esp:TRIG" or "ultrasonic:GND", resolve to coordinates
   const findPin = useCallback((ref: string): { cx: number; cy: number } | undefined => {
     if (!ref || typeof ref !== 'string') return undefined;
-    
+
     // Direct match in partMap
     if (partMap[ref]) return partMap[ref];
-    
+
     // Fuzzy: esp:GND matches esp:GND.1
-    const fuzzyKey = Object.keys(partMap).find(k => 
+    const fuzzyKey = Object.keys(partMap).find(k =>
       k.startsWith(ref + '.') || k.toLowerCase() === ref.toLowerCase()
     );
     if (fuzzyKey) return partMap[fuzzyKey];
-    
+
     // Extract part ID from ref
     const colonIdx = ref.indexOf(':');
     const partId = colonIdx >= 0 ? ref.slice(0, colonIdx) : ref;
     const pinName = colonIdx >= 0 ? ref.slice(colonIdx + 1) : '';
-    
+
     // If we have a pin name, try to find it with the part ID
     if (pinName) {
       const pinKey = `${partId}:${pinName}`;
       if (partMap[pinKey]) return partMap[pinKey];
-      
+
       // Case-insensitive pin match
-      const insensKey = Object.keys(partMap).find(k => 
+      const insensKey = Object.keys(partMap).find(k =>
         k.toLowerCase() === pinKey.toLowerCase()
       );
       if (insensKey) return partMap[insensKey];
     }
-    
+
     // Fallback to component center
     if (partMap[partId]) return partMap[partId];
-    
+
     // Case-insensitive component match
-    const compKey = Object.keys(partMap).find(k => 
+    const compKey = Object.keys(partMap).find(k =>
       !k.includes(':') && k.toLowerCase() === partId.toLowerCase()
     );
     if (compKey) return partMap[compKey];
-    
+
     // Try to get a position from the Part directly using known offsets
     const part = partById[partId] || Object.values(partById).find(p => p.id.toLowerCase() === partId.toLowerCase());
     if (part) {
       const pos = pinName ? getFallbackPinPos(part.type, pinName, part.left || 0, part.top || 0) : null;
       if (pos) return pos;
-      
+
       // Ultimate fallback: return part center from part data
       const size = getPartSize(part.type);
       return {
@@ -474,7 +474,7 @@ function WireOverlay({ connections, parts, partMap }: {
         cy: (part.top || 0) + size.h / 2,
       };
     }
-    
+
     return undefined;
   }, [partMap, partById]);
 
@@ -483,7 +483,7 @@ function WireOverlay({ connections, parts, partMap }: {
     console.log('[WireOverlay] connections:', JSON.stringify(connections));
     console.log('[WireOverlay] partMap keys:', Object.keys(partMap));
     console.log('[WireOverlay] parts:', parts.map(p => `${p.id}(${p.type})`));
-    
+
     connections.forEach((conn: any, i: number) => {
       const normalized = normalizeConnection(conn);
       if (!normalized) {
@@ -499,11 +499,11 @@ function WireOverlay({ connections, parts, partMap }: {
   const wireElements = connections.map((conn: any, i: number) => {
     const normalized = normalizeConnection(conn);
     if (!normalized) return null;
-    
+
     const { from, to, color } = normalized;
     const a = findPin(from);
     const b = findPin(to);
-    
+
     if (!a || !b) return null;
 
     // Determine wire color based on connection type
@@ -513,21 +513,21 @@ function WireOverlay({ connections, parts, partMap }: {
     if (wireColor === 'red') wireColor = '#ff4444';
     if (wireColor === 'green') wireColor = '#44ff88';
     if (wireColor === 'blue') wireColor = '#44aaff';
-    
+
     // Extract pin labels for display
     const fromPin = from.includes(':') ? from.split(':')[1] : from;
     const toPin = to.includes(':') ? to.split(':')[1] : to;
     const wireLabel = `${fromPin} → ${toPin}`;
-    
+
     // Better Manhattan routing: each wire gets unique vertical spacing
     // to prevent overlapping
     const totalWires = connections.length;
     const wireSpacing = 20;
     const baseOffset = 40 + i * wireSpacing;
-    
+
     let pathData = '';
     const midX = (a.cx + b.cx) / 2;
-    
+
     if (Math.abs(a.cy - b.cy) < 10) {
       // Nearly same height — simple horizontal with slight dip
       const dipY = Math.max(a.cy, b.cy) + baseOffset;
@@ -551,9 +551,9 @@ function WireOverlay({ connections, parts, partMap }: {
 
     // Calculate label position at midpoint of path
     const labelX = midX;
-    const labelY = Math.abs(a.cy - b.cy) < 10 
+    const labelY = Math.abs(a.cy - b.cy) < 10
       ? Math.max(a.cy, b.cy) + baseOffset - 6
-      : (i % 2 === 0 
+      : (i % 2 === 0
         ? Math.max(a.cy, b.cy) + baseOffset - 6
         : Math.min(a.cy, b.cy) - baseOffset - 6);
 
@@ -599,14 +599,14 @@ function WireOverlay({ connections, parts, partMap }: {
   });
 
   return (
-    <svg 
-      className="wokwi-wire-overlay" 
-      style={{ 
-        pointerEvents: 'none', 
-        position: 'absolute', 
-        top: 0, left: 0, 
-        width: '3000px', 
-        height: '2000px', 
+    <svg
+      className="wokwi-wire-overlay"
+      style={{
+        pointerEvents: 'none',
+        position: 'absolute',
+        top: 0, left: 0,
+        width: '3000px',
+        height: '2000px',
         overflow: 'visible',
         zIndex: 5,
       }}
@@ -671,27 +671,27 @@ export default function SimulationView() {
       const j = JSON.parse(circuitJson);
       const parsedParts = computeLayout((j.parts || []) as Part[]);
       const partIds = new Set(parsedParts.map(p => p.id.toLowerCase()));
-      
+
       // Filter connections: only keep wires where BOTH endpoints reference parts that exist
       const rawConns = (j.connections || []) as Connection[];
       const validConns = rawConns.filter((conn: any) => {
         const normalized = normalizeConnection(conn);
         if (!normalized) return false;
-        
+
         const fromPart = normalized.from.split(':')[0].toLowerCase();
         const toPart = normalized.to.split(':')[0].toLowerCase();
-        
+
         const fromExists = partIds.has(fromPart);
         const toExists = partIds.has(toPart);
-        
+
         if (!fromExists || !toExists) {
           console.warn(`[Circuit] Dropping wire "${normalized.from}" → "${normalized.to}": part "${!fromExists ? fromPart : toPart}" not in diagram`);
         }
         return fromExists && toExists;
       });
-      
+
       console.log(`[Circuit] ${rawConns.length} raw connections → ${validConns.length} valid (${rawConns.length - validConns.length} dropped)`);
-      
+
       return {
         parts: parsedParts,
         connections: validConns,
@@ -711,7 +711,7 @@ export default function SimulationView() {
       const centerY = partTop + size.h / 2;
       const rotate = p.rotate || 0;
       const rad = (rotate * Math.PI) / 180;
-      
+
       // Fallback: component center if pin name is omitted or missing
       m[p.id] = { cx: centerX, cy: centerY };
 
@@ -721,10 +721,10 @@ export default function SimulationView() {
         pins.forEach(pin => {
           const relX = pin.x - size.w / 2;
           const relY = pin.y - size.h / 2;
-          
+
           const rotX = relX * Math.cos(rad) - relY * Math.sin(rad);
           const rotY = relX * Math.sin(rad) + relY * Math.cos(rad);
-          
+
           m[`${p.id}:${pin.name}`] = {
             cx: centerX + rotX,
             cy: centerY + rotY
@@ -772,11 +772,11 @@ export default function SimulationView() {
         <div className="sim-empty-icon text-error">
           {isGenerating ? <div className="spinner" style={{ width: 32, height: 32, borderWidth: 3, borderTopColor: 'currentColor' }} /> : (
             <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+              <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
             </svg>
           )}
         </div>
-        
+
         {circuitJson === 'UNSUPPORTED' ? (
           <>
             <h3>Simulation Not Supported</h3>
