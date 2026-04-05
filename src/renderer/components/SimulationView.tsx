@@ -98,9 +98,16 @@ function computeLayout(parts: Part[]): Part[] {
   });
 }
 
-// ─── Individual Part Renderer (uses wokwi-elements custom elements) ──────────
-function WokwiPart({ part }: { part: Part }) {
+interface ElementPin {
+  name: string;
+  x: number;
+  y: number;
+  signals?: string[];
+}
+
+function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId: string, pins: ElementPin[]) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [localPins, setLocalPins] = useState<ElementPin[]>([]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -118,7 +125,7 @@ function WokwiPart({ part }: { part: Part }) {
       return;
     }
 
-    const el = document.createElement(tagName);
+    const el = document.createElement(tagName) as any;
 
     // Apply attributes from the circuit JSON
     if (part.attrs) {
@@ -128,9 +135,22 @@ function WokwiPart({ part }: { part: Part }) {
     }
 
     containerRef.current.appendChild(el);
-  }, [part]);
 
-  const size = getPartSize(part.type);
+    // After appending, try to load pin logic
+    Promise.resolve().then(async () => {
+      // Give the lit element time to initialize
+      if (el.updateComplete) await el.updateComplete;
+      
+      setTimeout(() => {
+        if (el.pinInfo) {
+          setLocalPins(el.pinInfo);
+          if (onPinsLoaded) onPinsLoaded(part.id, el.pinInfo);
+        }
+      }, 50);
+    });
+
+  }, [part.type, part.id, part.attrs, onPinsLoaded]);
+
   const x = part.left || 0;
   const y = part.top || 0;
 
@@ -146,6 +166,30 @@ function WokwiPart({ part }: { part: Part }) {
     >
       <div ref={containerRef} className="wokwi-part-element" />
       <div className="wokwi-part-label">{part.id}</div>
+      
+      {/* Pin overlay points */}
+      {localPins.map(pin => (
+        <div
+          key={pin.name}
+          title={`${getPartLabel(part.type)} (${part.id}) - Pin: ${pin.name}`}
+          className="wokwi-pin-point"
+          style={{
+            position: 'absolute',
+            left: pin.x,
+            top: pin.y,
+            width: 8,
+            height: 8,
+            backgroundColor: '#00ff80',
+            border: '2px solid rgba(0, 0, 0, 0.4)',
+            borderRadius: '50%',
+            transform: 'translate(-50%, -50%)',
+            pointerEvents: 'auto',
+            cursor: 'crosshair',
+            zIndex: 10,
+            boxShadow: '0 0 6px rgba(0, 255, 128, 0.6)'
+          }}
+        />
+      ))}
     </div>
   );
 }
@@ -156,25 +200,31 @@ function WireOverlay({ connections, partMap }: {
   partMap: Record<string, { cx: number; cy: number }>;
 }) {
   return (
-    <svg className="wokwi-wire-overlay">
+    <svg className="wokwi-wire-overlay" style={{ pointerEvents: 'none' }}>
       {connections.map(([from, to, color], i) => {
-        const fromId = from.split(':')[0];
-        const toId = to.split(':')[0];
-        const a = partMap[fromId];
-        const b = partMap[toId];
+        // format could be partId:pinId (e.g. "esp:TX0")
+        const a = partMap[from];
+        const b = partMap[to];
         if (!a || !b) return null;
 
         const wireColor = color === 'black' ? '#555' : (color || '#aaa');
-        const mx = (a.cx + b.cx) / 2;
+        
+        // draw cubic bezier curve with some slack
+        const dx = Math.abs(a.cx - b.cx);
+        const slack = Math.max(40, dx * 0.4);
+        const controlAx = a.cx;
+        const controlAy = a.cy + slack;
+        const controlBx = b.cx;
+        const controlBy = b.cy + slack;
 
         return (
           <path
             key={i}
-            d={`M${a.cx},${a.cy} C${mx},${a.cy} ${mx},${b.cy} ${b.cx},${b.cy}`}
+            d={`M${a.cx},${a.cy} C${controlAx},${controlAy} ${controlBx},${controlBy} ${b.cx},${b.cy}`}
             stroke={wireColor}
-            strokeWidth={2.5}
+            strokeWidth={4}
             fill="none"
-            strokeOpacity={0.8}
+            strokeOpacity={0.9}
             strokeLinecap="round"
           />
         );
@@ -189,9 +239,14 @@ export default function SimulationView() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isGenerating, setIsGenerating] = useState(false);
+  const [partPins, setPartPins] = useState<Record<string, ElementPin[]>>({});
   const isDragging = useRef(false);
   const dragStart = useRef({ mx: 0, my: 0, px: 0, py: 0 });
   const hasAttemptedGen = useRef(false);
+
+  const handlePinsLoaded = useCallback((partId: string, pins: ElementPin[]) => {
+    setPartPins(prev => ({ ...prev, [partId]: pins }));
+  }, []);
 
   const handleGenerate = useCallback(async () => {
     setIsGenerating(true);
@@ -207,6 +262,8 @@ export default function SimulationView() {
         const jsonStart = response.indexOf('{');
         const jsonEnd = response.lastIndexOf('}');
         setCircuitJson(response.slice(jsonStart, jsonEnd + 1));
+      } else if (response.includes('UNSUPPORTED')) {
+        setCircuitJson('UNSUPPORTED');
       }
     } catch (e) {
       console.error(e);
@@ -238,18 +295,37 @@ export default function SimulationView() {
     }
   }, [circuitJson]);
 
-  // Build center coords map for wires
   const partCenters = useMemo(() => {
     const m: Record<string, { cx: number; cy: number }> = {};
     parts.forEach(p => {
       const size = getPartSize(p.type);
-      m[p.id] = {
-        cx: (p.left || 0) + size.w / 2,
-        cy: (p.top || 0) + size.h / 2,
-      };
+      const centerX = (p.left || 0) + size.w / 2;
+      const centerY = (p.top || 0) + size.h / 2;
+      const rotate = p.rotate || 0;
+      const rad = (rotate * Math.PI) / 180;
+      
+      // Fallback: component center if pin name is omitted or missing
+      m[p.id] = { cx: centerX, cy: centerY };
+
+      const pins = partPins[p.id];
+      if (pins) {
+        pins.forEach(pin => {
+          // coordinate relative to center to apply rotation
+          const relX = pin.x - size.w / 2;
+          const relY = pin.y - size.h / 2;
+          
+          const rotX = relX * Math.cos(rad) - relY * Math.sin(rad);
+          const rotY = relX * Math.sin(rad) + relY * Math.cos(rad);
+          
+          m[`${p.id}:${pin.name}`] = {
+            cx: centerX + rotX,
+            cy: centerY + rotY
+          };
+        });
+      }
     });
     return m;
-  }, [parts]);
+  }, [parts, partPins]);
 
   const onMouseDown = useCallback((e: React.MouseEvent) => {
     isDragging.current = true;
@@ -280,9 +356,20 @@ export default function SimulationView() {
             </svg>
           )}
         </div>
-        <h3>{isGenerating ? "Generating Circuit..." : "No Circuit Diagram"}</h3>
-        <p>Ask the AI to generate a circuit and it will appear here with Wokwi visuals.</p>
-        {!isGenerating && (
+        
+        {circuitJson === 'UNSUPPORTED' ? (
+          <>
+            <h3>Simulation Not Supported</h3>
+            <p>I'm sorry, but simulation is not supported for the <strong>{selectedBoard.name}</strong> board yet. Please build and run this directly on the hardware.</p>
+          </>
+        ) : (
+          <>
+            <h3>{isGenerating ? "Generating Circuit..." : "No Circuit Diagram"}</h3>
+            <p>Ask the AI to generate a circuit and it will appear here with Wokwi visuals.</p>
+          </>
+        )}
+
+        {!isGenerating && circuitJson !== 'UNSUPPORTED' && (
           <button
             onClick={handleGenerate}
             style={{ marginTop: 16, background: 'var(--accent-color)', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 4, cursor: 'pointer', fontFamily: 'inherit', fontWeight: '500' }}
@@ -333,7 +420,7 @@ export default function SimulationView() {
 
           {/* Parts */}
           {parts.map(part => (
-            <WokwiPart key={part.id} part={part} />
+            <WokwiPart key={part.id} part={part} onPinsLoaded={handlePinsLoaded} />
           ))}
         </div>
       </div>

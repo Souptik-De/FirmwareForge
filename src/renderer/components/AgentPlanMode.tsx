@@ -62,6 +62,7 @@ export default function AgentPlanMode() {
   const [loading, setLoading] = useState(false);
   const [buildingIndex, setBuildingIndex] = useState<number | null>(null);
   const [activeInlineTab, setActiveInlineTab] = useState<'plan' | 'todo'>('plan');
+  const [executionSuccess, setExecutionSuccess] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -77,15 +78,13 @@ export default function AgentPlanMode() {
     const planContentToParse = planFile ? planFile.code : plan;
     if (planContentToParse) {
       const parsedSteps = parseTodos(planContentToParse);
-      // Only reset todos if count changes or text changes significantly, to avoid losing 'done' state
       setTodoItems(prev => {
-        const newTodos = parsedSteps.map(step => {
+        return parsedSteps.map(step => {
           const existing = prev.find(p => p.text === step.text);
-          // If the markdown explicitly has [x], honor it. Otherwise use state if it was done via UI.
           return { text: step.text, done: step.done || (existing ? existing.done : false) };
         });
-        return newTodos;
       });
+      setExecutionSuccess(false);
     }
   }, [plan, files, setTodoItems]);
 
@@ -169,27 +168,8 @@ export default function AgentPlanMode() {
           // Check if user says something to execute the plan
           const lowercaseText = text.toLowerCase();
           if (lowercaseText.includes('go') || lowercaseText.includes('approve') || lowercaseText.includes('execute') || lowercaseText.includes('implement')) {
-             setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Generating actionable To-Do list from your approved plan...' }]);
-             
-             const todosResponse = await window.electronAPI.aiGenerateTodos({
-                planContext: currentPlanContext,
-                board: selectedBoard.name
-             });
-             
-             const updatedPlan = currentPlanContext + '\n\n## Action Items\n' + todosResponse;
-             setPlan(updatedPlan);
-             setFiles(prev => prev.map(f => f.id === 'plan:1' ? { ...f, code: updatedPlan } : f));
-             
-             const parsedSteps = parseTodos(updatedPlan);
-             const newTodoItems = parsedSteps.map(step => ({ text: step.text, done: step.done }));
-             setTodoItems(newTodoItems);
-             
-             if (newTodoItems.length > 0) {
-               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Starting execution of the tasks...' }]);
-               handleExecuteAll(newTodoItems);
-             } else {
-               setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Failed to generate To-Do items from the plan.' }]);
-             }
+             setPlanMessages(prev => [...prev, { role: 'assistant', content: 'Starting execution of the plan...' }]);
+             handleExecuteAll();
           }
         }
       }
@@ -247,9 +227,10 @@ export default function AgentPlanMode() {
     ));
   };
 
-  const handleBuildStep = async (idx: number, currentList?: Array<{text: string, done: boolean}>) => {
-    setBuildingIndex(idx);
-    const listToUpdate = currentList || [...todoItems];
+  const handleExecuteAll = async () => {
+    setIsExecutingPlan(true);
+    setExecutionSuccess(false);
+    setBuildingIndex(0); // Show loading spinner somewhere
     try {
       const planFile = files.find(f => f.id === 'plan:1');
       const planContextText = planFile ? planFile.code : plan;
@@ -258,39 +239,37 @@ export default function AgentPlanMode() {
       const activeCode = mainFile ? mainFile.code : editorCode;
 
       const response = await window.electronAPI.aiBuild({
-        step: listToUpdate[idx].text,
+        step: "Implement the complete plan",
         planContext: planContextText,
         code: activeCode,
         board: selectedBoard.name,
       });
 
       const code = extractCppCode(response);
-      if (code && mainFile) {
-        // Update main file instead of just whatever is active
-        setFiles(prev => prev.map(f => f.id === mainFile.id ? { ...f, code } : f));
-        if (activeFileId === mainFile.id && editorInstanceRef.current) {
+      if (code) {
+        if (mainFile) {
+          setFiles(prev => prev.map(f => f.id === mainFile.id ? { ...f, code } : f));
+        } else {
+          setEditorCode(code);
+        }
+        if (mainFile && activeFileId === mainFile.id && editorInstanceRef.current) {
+           editorInstanceRef.current.setValue(code);
+        } else if (!mainFile && editorInstanceRef.current) {
            editorInstanceRef.current.setValue(code);
         }
-        listToUpdate[idx] = { ...listToUpdate[idx], done: true };
-        setTodoItems([...listToUpdate]);
+        setPlanMessages(prev => [...prev, { role: 'assistant', content: '✅ Execution complete. I have updated your code.' }]);
+        setExecutionSuccess(true);
+      } else {
+        setPlanMessages(prev => [...prev, { role: 'assistant', content: '❌ Failed to extract code from the execution result.' }]);
       }
     } catch (e: any) {
-      console.error(`Step ${idx + 1}: ${e.message}`);
+      console.error(`Execution failed: ${e.message}`);
+      setPlanMessages(prev => [...prev, { role: 'assistant', content: `❌ Error during execution: ${e.message}` }]);
     }
     setBuildingIndex(null);
-  };
-
-  const handleExecuteAll = async (itemsToExecute?: Array<{text: string, done: boolean}>) => {
-    setIsExecutingPlan(true);
-    const activeList = itemsToExecute ? [...itemsToExecute] : [...todoItems];
-    for (let i = 0; i < activeList.length; i++) {
-      if (activeList[i].done) continue;
-      await handleBuildStep(i, activeList);
-      // Small delay between steps
-      await new Promise(r => setTimeout(r, 500));
-    }
     setIsExecutingPlan(false);
   };
+
 
   const detectedFiles = useMemo(() => {
     const planFile = files.find(f => f.id === 'plan:1');
@@ -346,27 +325,17 @@ export default function AgentPlanMode() {
           </div>
         )}
 
-        {/* Inline Plan / Todo panel */}
-        {plan && todoItems.length > 0 && (
+        {/* Inline Plan panel */}
+        {plan && (
           <div className="agent-plan-card fade-in">
             <div className="agent-plan-tabs">
               <button
-                className={`agent-plan-tab ${activeInlineTab === 'plan' ? 'active' : ''}`}
-                onClick={() => setActiveInlineTab('plan')}
+                className={`agent-plan-tab active`}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/>
                 </svg>
-                Plan
-              </button>
-              <button
-                className={`agent-plan-tab ${activeInlineTab === 'todo' ? 'active' : ''}`}
-                onClick={() => setActiveInlineTab('todo')}
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
-                </svg>
-                To Do ({doneCount}/{todoItems.length})
+                Plan Active
               </button>
 
               {/* File tabs */}
@@ -386,87 +355,83 @@ export default function AgentPlanMode() {
             </div>
 
             {activeInlineTab === 'plan' && (
-              <div className="agent-plan-body" style={{ padding: '16px', color: 'var(--text-secondary)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
-                  </svg>
-                  <strong>Implementation Plan Active</strong>
-                </div>
-                <p>The detailed Implementation Plan has been opened as a file tab next to your code.</p>
-                <p style={{ marginTop: '8px' }}>You can review and aggressively edit the plan there. Once you are happy with the steps, review the To Do tab here and hit <strong>Go</strong> (or just say "approve" in chat) to start building.</p>
-                <button
-                  className="agent-go-btn"
-                  style={{ marginTop: '16px', background: 'rgba(255,255,255,0.1)' }}
-                  onClick={() => setActiveFileId('plan:1')}
-                >
-                  View Plan File
-                </button>
-              </div>
-            )}
-
-            {activeInlineTab === 'todo' && (
-              <div className="agent-plan-body">
-                <div className="agent-todo-header">
-                  <div className="todo-progress-bar">
-                    <div className="todo-progress-fill" style={{ width: `${progress}%` }} />
+              <div className="agent-plan-body" style={{ padding: '20px', color: 'var(--text-secondary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+                  <div style={{ 
+                    padding: '8px', 
+                    background: 'var(--accent-dim)', 
+                    borderRadius: '8px',
+                    color: 'var(--accent)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
+                    </svg>
                   </div>
-                  <button
-                    className="agent-go-btn"
-                    onClick={() => handleExecuteAll()}
-                    disabled={isExecutingPlan || buildingIndex !== null || todoItems.every(i => i.done)}
-                  >
-                    {isExecutingPlan ? (
-                      <><span className="spinner" style={{ width: 12, height: 12 }} /> Building...</>
-                    ) : todoItems.every(i => i.done) ? (
-                      '✅ Complete'
-                    ) : (
-                      <>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-                          <path d="M8 5v14l11-7z"/>
-                        </svg>
-                        Go — Build All Steps
-                      </>
-                    )}
-                  </button>
+                  <div style={{ display: 'flex', flexDirection: 'column' }}>
+                    <strong style={{ fontSize: '15px', color: 'var(--text-primary)', letterSpacing: '0.3px' }}>Implementation Plan Ready</strong>
+                    <span style={{ fontSize: '11px', color: 'var(--accent)', fontWeight: 600, textTransform: 'uppercase' }}>{selectedBoard.name}</span>
+                  </div>
                 </div>
-
-                <div className="agent-todo-list">
-                  {todoItems.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className={`todo-item fade-in ${item.done ? 'done' : ''} ${buildingIndex === idx ? 'building' : ''}`}
-                    >
-                      <div
-                        className={`todo-checkbox ${item.done ? 'checked' : ''}`}
-                        onClick={() => toggleDone(idx)}
-                        title="Toggle done"
-                      >
-                        {item.done && (
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="#fff">
-                            <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                          </svg>
-                        )}
-                      </div>
-                      <span
-                        className="todo-text"
-                        onClick={() => toggleDone(idx)}
-                      >
-                        {idx + 1}. {item.text}
-                      </span>
+                <p style={{ fontSize: '13px', lineHeight: '1.6', marginBottom: '12px' }}>The detailed Implementation Plan has been opened as a file tab next to your code.</p>
+                
+                {executionSuccess ? (
+                  <div style={{ 
+                    marginTop: '20px', 
+                    marginBottom: '10px',
+                    padding: '16px', 
+                    background: 'rgba(78, 201, 148, 0.1)', 
+                    border: '1px solid rgba(78, 201, 148, 0.2)',
+                    borderRadius: '8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    color: 'var(--success)'
+                  }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
+                    </svg>
+                    <span style={{ fontWeight: 600, fontSize: '14px' }}>Plan executed successfully!</span>
+                  </div>
+                ) : (
+                  <>
+                    <p style={{ marginTop: '14px', fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '20px', lineHeight: '1.5' }}>
+                      You can review and edit the plan in the editor. Once you are happy with the steps, hit <strong>Execute Plan</strong> to start building.
+                    </p>
+                    <div style={{ display: 'flex', gap: '12px', marginTop: '10px', paddingBottom: '10px' }}>
                       <button
-                        className={`build-btn ${buildingIndex === idx ? 'loading' : ''}`}
-                        onClick={() => handleBuildStep(idx)}
-                        disabled={buildingIndex !== null || isExecutingPlan}
-                        title="Ask AI to implement this step"
+                        className="agent-plan-secondary-btn"
+                        style={{ flex: 1, height: '46px' }}
+                        onClick={() => setActiveFileId('plan:1')}
                       >
-                        {buildingIndex === idx ? (
-                          <span className="spinner accent" style={{ width: 11, height: 11 }} />
-                        ) : '⚡ Build'}
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style={{ marginRight: '8px' }}>
+                          <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/>
+                        </svg>
+                        View Plan
+                      </button>
+                      <button
+                        className="agent-execute-btn"
+                        style={{ flex: 1.4, height: '46px' }}
+                        onClick={() => handleExecuteAll()}
+                        disabled={isExecutingPlan}
+                      >
+                        {isExecutingPlan ? (
+                          <><span className="spinner" style={{ width: 14, height: 14, marginRight: '8px' }} /> Building...</>
+                        ) : (
+                          <>
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style={{ marginRight: '10px' }}>
+                              <path d="M8 5v14l11-7z"/>
+                            </svg>
+                            Execute Plan
+                          </>
+                        )}
                       </button>
                     </div>
-                  ))}
-                </div>
+                  </>
+                )}
+
               </div>
             )}
           </div>

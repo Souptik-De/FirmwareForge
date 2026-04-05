@@ -2,9 +2,7 @@ import React from 'react';
 import { useApp } from '../AppContext';
 
 export default function EditorViewToggle() {
-  const { editorViewMode, setEditorViewMode, circuitJson } = useApp();
-
-  const hasCircuit = !!circuitJson;
+  const { editorViewMode, setEditorViewMode } = useApp();
 
   return (
     <div className="editor-view-toggle">
@@ -20,10 +18,9 @@ export default function EditorViewToggle() {
       <button
         className={`editor-view-toggle-btn ${editorViewMode === 'simulate' ? 'active' : ''}`}
         onClick={() => {
-          if (hasCircuit) setEditorViewMode('simulate');
+          setEditorViewMode('simulate');
         }}
-        disabled={!hasCircuit}
-        title={hasCircuit ? 'Switch to simulation view' : 'No circuit diagram provided by AI yet'}
+        title="Switch to simulation view"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <path d="M8 5v14l11-7z"/>

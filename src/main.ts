@@ -20,7 +20,6 @@ Always include required #include statements. Follow Plan-First workflow: output 
 Structure code as: #includes → globals → setup() → loop() → helpers.
 Flag voltage mismatches, power issues, timing concerns.
 Output code only in fenced \`\`\`cpp blocks.
-When discussing circuits or starting a project, always include a Wokwi circuit definition in a fenced \`\`\`circuit block (JSON format with parts and connections arrays).
 Format plan todos as GitHub checkboxes: - [ ] Step`;
 
 const CHAT_GUIDE_PROMPT = `You are a helpful embedded systems mentor and Arduino expert.
@@ -37,7 +36,7 @@ Always check pin conflicts. Reference the specific board pinout.
 Always include required #include statements.
 Structure code as: #includes → globals → setup() → loop() → helpers.
 Flag voltage mismatches, power issues, timing concerns.
-Respond with ONLY the complete, compilable code in a single \`\`\`cpp block, AND a complete Wokwi circuit definition in a \`\`\`circuit block (JSON format). Include comments explaining key sections.
+Respond with ONLY the complete, compilable code in a single \`\`\`cpp block. Include comments explaining key sections.
 Do NOT include explanations outside the code block.`;
 
 let mainWindow: BrowserWindow | null = null;
@@ -685,7 +684,9 @@ ipcMain.handle('ai:generateCircuit', async (
 ${code.slice(0, 3000)}
 \`\`\`
 
-Based ONLY on the code components (like LEDs, sensors, etc. mapped to pins), generate a complete Wokwi circuit definition in a single \`\`\`circuit block (JSON format with parts and connections arrays). Include the main board. Do NOT output any other text or explanations.`;
+If this board (${board}) is NOT supported by standard simulators (like Wokwi, avr8js, rp2040js, etc.), respond with EXACTLY and ONLY the text "UNSUPPORTED".
+
+If supported, generate a Wokwi circuit definition representing the hardware components and connections based ONLY on the code. You can use standard Wokwi parts (like wokwi-arduino-uno, wokwi-pi-pico, wokwi-esp32-devkit-v1, etc.). Output it in a single \`\`\`circuit block (JSON format with parts and connections arrays). Include the main board. Do NOT output any other text or explanations.`;
 
   return withFallback(
     async () => {

@@ -81,7 +81,7 @@ interface AppState {
 
 const AppContext = createContext<AppState | null>(null);
 
-const DEFAULT_SKETCH = `// FirmwareForge — AI-Native Arduino IDE
+const DEFAULT_SKETCH = `// FirmwareForge — AI-Native Hardware IDE
 // Start coding or use the Agent panel to describe your project
 
 #include <Arduino.h>
