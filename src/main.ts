@@ -51,6 +51,7 @@ const createWindow = () => {
     minHeight: 700,
     backgroundColor: '#1a1a1a',
     titleBarStyle: 'default',
+    icon: path.join(__dirname, '..', '..', 'src', 'app.ico'),
     webPreferences: {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
       nodeIntegration: false,
