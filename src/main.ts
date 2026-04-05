@@ -382,7 +382,7 @@ ipcMain.handle('serial:send', async (_event: IpcMainInvokeEvent, { data }: { dat
 
 // ─── AI Provider Layer ────────────────────────────────────────────────────────
 const GEMINI_MODEL = 'gemini-2.5-flash';
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 
 const getGenAI = (): GoogleGenAI => {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -413,11 +413,12 @@ function isRateLimitError(err: any): boolean {
 // Groq-based fallback: simple chat completion
 async function groqGenerate(
   systemPrompt: string,
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  modelOverride?: string
 ): Promise<string> {
   const groq = getGroq();
   const completion = await groq.chat.completions.create({
-    model: GROQ_MODEL,
+    model: modelOverride || GROQ_MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
       ...messages,
@@ -433,7 +434,8 @@ async function withFallback(
   geminiFn: () => Promise<string>,
   groqMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   systemPrompt: string,
-  maxRetries = 3
+  maxRetries = 3,
+  fallbackModelOverride?: string
 ): Promise<string> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -447,9 +449,9 @@ async function withFallback(
       }
       // Gemini failed after retries — try Groq fallback
       if (isRateLimitError(err)) {
-        console.log('[AI] Gemini rate-limit exhausted → falling back to Groq');
+        console.log(`[AI] Gemini rate-limit exhausted → falling back to Groq (${fallbackModelOverride || GROQ_MODEL})`);
         try {
-          const result = await groqGenerate(systemPrompt, groqMessages);
+          const result = await groqGenerate(systemPrompt, groqMessages, fallbackModelOverride);
           return `> ⚡ *Response via Groq (Gemini rate-limited)*\n\n${result}`;
         } catch (groqErr: any) {
           console.error('[Groq] Fallback also failed:', groqErr.message);
@@ -686,7 +688,38 @@ ${code.slice(0, 3000)}
 
 If this board (${board}) is NOT supported by standard simulators (like Wokwi, avr8js, rp2040js, etc.), respond with EXACTLY and ONLY the text "UNSUPPORTED".
 
-If supported, generate a Wokwi circuit definition representing the hardware components and connections based ONLY on the code. You can use standard Wokwi parts (like wokwi-arduino-uno, wokwi-pi-pico, wokwi-esp32-devkit-v1, etc.). Output it in a single \`\`\`circuit block (JSON format with parts and connections arrays). Include the main board. Do NOT output any other text or explanations.`;
+If supported, generate a Wokwi circuit definition JSON. STRICT RULES:
+1. Include ALL components used in the code (sensors, LEDs, resistors, etc.) plus the main board.
+2. Do NOT add extra parts that are not in the code (no USB adapters, no breadboards, no extra power supplies).
+3. The "connections" array MUST include EVERY physical wire needed:
+   - Power: board VCC/5V/3V3 pin → sensor VCC pin (color: "red")
+   - Ground: board GND pin → sensor GND pin (color: "black")  
+   - ALL signal/data wires referenced in the code (color: "green"/"blue"/"orange"/"purple")
+4. Each connection MUST be an array: ["partId:pinName", "partId:pinName", "color", []]
+5. CRITICAL: Every partId used in connections MUST match an "id" from the "parts" array. Never reference a part that doesn't exist in "parts".
+6. For ESP32 pins, use the "D" prefix format: D2, D4, D5, D12, D13, D14, D18, D19, D21, D22, D23, D25, D26, D27, D32, D33, D34, D35. Power: 5V, 3V3. Ground: GND, GND.1.
+7. For HC-SR04: VCC, TRIG, ECHO, GND.
+8. Part IDs should be short (e.g. "esp32", "ultrasonic", "led1").
+
+Example for an ultrasonic sensor project:
+\`\`\`circuit
+{
+  "version": 1,
+  "parts": [
+    {"type": "wokwi-esp32-devkit-v1", "id": "esp32", "top": 0, "left": 0, "attrs": {}},
+    {"type": "wokwi-hc-sr04", "id": "ultrasonic", "top": -50, "left": 300, "attrs": {}}
+  ],
+  "connections": [
+    ["esp32:5V", "ultrasonic:VCC", "red", []],
+    ["esp32:GND.1", "ultrasonic:GND", "black", []],
+    ["esp32:D5", "ultrasonic:TRIG", "green", []],
+    ["esp32:D18", "ultrasonic:ECHO", "blue", []]
+  ]
+}
+\`\`\`
+
+Output ONLY the JSON inside a single \`\`\`circuit block. No other text.
+VERIFY: Every wire's partId exists in parts. Every sensor has VCC + GND + signal wires. Pin names use correct format.`;
 
   return withFallback(
     async () => {
