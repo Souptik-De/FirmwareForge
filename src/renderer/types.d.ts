@@ -1,4 +1,4 @@
-export type Message = { role: 'user' | 'assistant'; content: string };
+export type Message = { role: 'user' | 'assistant'; content: string; proposedCode?: string; diffState?: 'pending' | 'accepted' | 'rejected' };
 
 declare global {
   interface Window {
@@ -21,6 +21,7 @@ declare global {
       aiBuild: (args: { step: string; planContext: string; code: string; board: string }) => Promise<string>;
       aiChatGuide: (args: { messages: Message[]; code: string; board: string }) => Promise<string>;
       aiFastBuild: (args: { request: string; code: string; board: string }) => Promise<string>;
+      aiGenerateCircuit: (args: { code: string; board: string }) => Promise<string>;
       // Board & Library Manager
       searchCores: (args: { query: string }) => Promise<any[]>;
       installCore: (args: { core: string }) => Promise<{ success: boolean; output: string }>;

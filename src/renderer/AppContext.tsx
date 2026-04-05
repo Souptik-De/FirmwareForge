@@ -1,8 +1,8 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react';
 
-export type Message = { role: 'user' | 'assistant'; content: string };
+export type Message = { role: 'user' | 'assistant'; content: string; proposedCode?: string; diffState?: 'pending' | 'accepted' | 'rejected' };
 export interface BoardOption { name: string; fqbn: string; }
-export interface AppFile { id: string; name: string; code: string; }
+export interface AppFile { id: string; name: string; code: string; circuitJson?: string; }
 export interface TodoItem { text: string; done: boolean; }
 
 export type AgentMode = 'chat' | 'planning' | 'fast';
@@ -15,6 +15,10 @@ interface AppState {
   setActiveFileId: (id: string | null) => void;
   editorCode: string;
   setEditorCode: (code: string) => void;
+  editorViewMode: 'code' | 'simulate';
+  setEditorViewMode: (mode: 'code' | 'simulate') => void;
+  circuitJson: string | null;
+  setCircuitJson: (json: string | null) => void;
   handleNewSketch: () => void;
   handleOpenSketch: () => Promise<void>;
   closeFile: (id: string) => void;
@@ -101,11 +105,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }]);
   const [activeFileId, setActiveFileId] = useState<string | null>('untitled:1');
 
+  const [editorViewMode, setEditorViewMode] = useState<'code' | 'simulate'>('code');
+
   const activeFile = files.find(f => f.id === activeFileId);
   const editorCode = activeFile ? activeFile.code : '';
+  const circuitJson = activeFile?.circuitJson || null;
 
   const setEditorCode = useCallback((code: string) => {
     setFiles(prev => prev.map(f => f.id === activeFileId ? { ...f, code } : f));
+  }, [activeFileId]);
+
+  const setCircuitJson = useCallback((json: string | null) => {
+    setFiles(prev => prev.map(f => f.id === activeFileId ? { ...f, circuitJson: json || undefined } : f));
   }, [activeFileId]);
 
   const handleNewSketch = useCallback(async () => {
@@ -205,7 +216,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider value={{
       files, setFiles, activeFileId, setActiveFileId,
-      editorCode, setEditorCode, handleNewSketch, handleOpenSketch, closeFile,
+      editorCode, setEditorCode,
+      editorViewMode, setEditorViewMode,
+      circuitJson, setCircuitJson,
+      handleNewSketch, handleOpenSketch, closeFile,
       editorInstanceRef,
       selectedBoard, setSelectedBoard,
       selectedPort, setSelectedPort,

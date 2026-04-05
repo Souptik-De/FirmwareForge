@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { diffLines } from 'diff';
 import { useApp } from '../AppContext';
 import type { Message } from '../types.d';
 
@@ -12,9 +13,15 @@ function extractCppCode(response: string): string | null {
   return null;
 }
 
+function extractCircuitJson(response: string): string | null {
+  const match = response.match(/```circuit\n([\s\S]*?)```/);
+  if (match) return match[1].trim();
+  return null;
+}
+
 export default function AgentFastMode() {
   const { fastMessages, setFastMessages, editorCode, selectedBoard,
-          editorInstanceRef, setEditorCode } = useApp();
+          editorInstanceRef, setEditorCode, setCircuitJson } = useApp();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -22,6 +29,25 @@ export default function AgentFastMode() {
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleAcceptCode = (index: number, code: string) => {
+    if (editorInstanceRef.current) {
+      editorInstanceRef.current.setValue(code);
+    }
+    setEditorCode(code);
+
+    setFastMessages(prev => prev.map((msg, i) =>
+      i === index ? { ...msg, diffState: 'accepted' } : msg
+    ));
+    setFastMessages(prev => [...prev, { role: 'assistant', content: '✅ Code applied to editor successfully.' }]);
+  };
+
+  const handleRejectCode = (index: number) => {
+    setFastMessages(prev => prev.map((msg, i) =>
+      i === index ? { ...msg, diffState: 'rejected' } : msg
+    ));
+    setFastMessages(prev => [...prev, { role: 'assistant', content: '❌ Proposed code rejected. Editor was not changed.' }]);
   };
 
   useEffect(() => { scrollToBottom(); }, [fastMessages, loading]);
@@ -43,18 +69,20 @@ export default function AgentFastMode() {
       });
 
       const code = extractCppCode(response);
-      if (code) {
-        if (editorInstanceRef.current) {
-          editorInstanceRef.current.setValue(code);
-        }
-        setEditorCode(code);
+      const circuitJson = extractCircuitJson(response);
+      if (circuitJson) {
+        setCircuitJson(circuitJson);
+      }
 
+      if (code) {
         // Strip the main generated code blocks from the conversational response
-        const cleanResponse = response.replace(/```(?:cpp|c|arduino)\n([\s\S]*?)```/g, '').trim();
+        const cleanResponse = response.replace(/```(?:circuit|cpp|c|arduino)\n([\s\S]*?)```/g, '').trim();
 
         const successMsg: Message = {
           role: 'assistant',
-          content: `✅ **Code generated and loaded into editor.**\n\n${cleanResponse}`,
+          content: `✅ **Code generated.** Review the changes below to Accept or Reject.\n\n${cleanResponse}`,
+          proposedCode: code,
+          diffState: 'pending',
         };
         setFastMessages(prev => [...prev, successMsg]);
       } else {
@@ -123,6 +151,30 @@ export default function AgentFastMode() {
                 </ReactMarkdown>
               ) : (
                 msg.content
+              )}
+              {msg.proposedCode && (
+                <div className="diff-viewer" style={{ marginTop: 12 }}>
+                  <div className="diff-content" style={{ fontFamily: 'monospace', fontSize: 12, padding: 8, background: '#0d1117', border: '1px solid var(--border)', borderRadius: 4, overflowX: 'auto', maxHeight: 300, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                    {diffLines(editorCode, msg.proposedCode).map((part, idx) => {
+                      const lines = part.value.split('\n');
+                      if (lines[lines.length - 1] === '') lines.pop(); // remove trailing empty line from split
+                      
+                      return lines.map((line, lIdx) => (
+                        <div key={`${idx}-${lIdx}`} className={part.added ? 'diff-added' : part.removed ? 'diff-removed' : 'diff-neutral'} style={{ padding: '0 4px', minHeight: 18 }}>
+                          {part.added ? '+' : part.removed ? '-' : ' '} {line}
+                        </div>
+                      ));
+                    })}
+                  </div>
+                  {msg.diffState === 'pending' && (
+                    <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+                      <button onClick={() => handleAcceptCode(i, msg.proposedCode!)} style={{ padding: '6px 12px', background: 'var(--success)', color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600 }}>Accept Changes</button>
+                      <button onClick={() => handleRejectCode(i)} style={{ padding: '6px 12px', background: 'var(--error)', color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600 }}>Reject</button>
+                    </div>
+                  )}
+                  {msg.diffState === 'accepted' && <div style={{ marginTop: 8, color: 'var(--success)', fontSize: 12, fontWeight: 600 }}>✔️ Accepted</div>}
+                  {msg.diffState === 'rejected' && <div style={{ marginTop: 8, color: 'var(--error)', fontSize: 12, fontWeight: 600 }}>❌ Rejected</div>}
+                </div>
               )}
             </div>
           </div>

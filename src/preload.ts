@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('ai:chatGuide', args),
   aiFastBuild: (args: { request: string; code: string; board: string }) =>
     ipcRenderer.invoke('ai:fastBuild', args),
+  aiGenerateCircuit: (args: { code: string; board: string }) =>
+    ipcRenderer.invoke('ai:generateCircuit', args),
 
   // Board & Library Manager
   searchCores: (args: { query: string }) =>

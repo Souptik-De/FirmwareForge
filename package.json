@@ -30,6 +30,7 @@
     "@electron-forge/shared-types": "^7.4.0",
     "@electron-forge/template-webpack-typescript": "^7.4.0",
     "@electron/fuses": "^1.8.0",
+    "@types/diff": "^7.0.2",
     "@types/node": "^18.0.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
@@ -45,7 +46,10 @@
   "dependencies": {
     "@google/genai": "^1.48.0",
     "@monaco-editor/react": "^4.6.0",
+    "@wokwi/elements": "^1.9.2",
+    "diff": "^8.0.4",
     "dotenv": "^16.4.5",
+    "groq-sdk": "^1.1.2",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "react-markdown": "^8.0.7",

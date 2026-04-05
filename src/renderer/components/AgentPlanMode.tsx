@@ -13,6 +13,12 @@ function extractCppCode(response: string): string | null {
   return null;
 }
 
+function extractCircuitJson(response: string): string | null {
+  const match = response.match(/```circuit\n([\s\S]*?)```/);
+  if (match) return match[1].trim();
+  return null;
+}
+
 function parseTodos(text: string): { text: string, done: boolean }[] {
   const lines = text.split('\n');
   return lines
@@ -49,6 +55,7 @@ export default function AgentPlanMode() {
     editorCode, selectedBoard, editorInstanceRef, setEditorCode,
     suggestedLibraries, setSuggestedLibraries,
     files, setFiles, activeFileId, setActiveFileId,
+    setCircuitJson,
   } = useApp();
 
   const [input, setInput] = useState('');
@@ -110,6 +117,11 @@ export default function AgentPlanMode() {
         const assistantMsg: Message = { role: 'assistant', content: cleanResponseForChat };
         setPlanMessages(prev => [...prev, assistantMsg]);
 
+        const circuitJson = extractCircuitJson(response);
+        if (circuitJson) {
+          setCircuitJson(circuitJson);
+        }
+
         setPlan(response);
 
         // Open implementation plan in a new tab
@@ -140,9 +152,14 @@ export default function AgentPlanMode() {
            role: 'assistant', 
            content: response.includes('- [ ]') 
              ? "I've updated the Implementation Plan. Please review it in the editor tab, then say `execute` when you're ready." 
-             : response.replace(/```(?:cpp|c|arduino)\n([\s\S]*?)```/g, '').trim() 
+             : response.replace(/```(?:circuit|cpp|c|arduino)\n([\s\S]*?)```/g, '').trim() 
         };
         setPlanMessages(prev => [...prev, assistantMsg]);
+
+        const circuitJson = extractCircuitJson(response);
+        if (circuitJson) {
+          setCircuitJson(circuitJson);
+        }
 
         if (response.includes('- [ ]')) {
           setPlan(response);

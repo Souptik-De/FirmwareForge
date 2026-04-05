@@ -5,6 +5,7 @@ import fs from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import * as dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import Groq from 'groq-sdk';
 
 // Load .env from project root (two levels up from .webpack/main in dev)
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
@@ -19,6 +20,7 @@ Always include required #include statements. Follow Plan-First workflow: output 
 Structure code as: #includes → globals → setup() → loop() → helpers.
 Flag voltage mismatches, power issues, timing concerns.
 Output code only in fenced \`\`\`cpp blocks.
+When discussing circuits or starting a project, always include a Wokwi circuit definition in a fenced \`\`\`circuit block (JSON format with parts and connections arrays).
 Format plan todos as GitHub checkboxes: - [ ] Step`;
 
 const CHAT_GUIDE_PROMPT = `You are a helpful embedded systems mentor and Arduino expert.
@@ -35,7 +37,7 @@ Always check pin conflicts. Reference the specific board pinout.
 Always include required #include statements.
 Structure code as: #includes → globals → setup() → loop() → helpers.
 Flag voltage mismatches, power issues, timing concerns.
-Respond with ONLY the complete, compilable code in a single \`\`\`cpp block. Include comments explaining key sections.
+Respond with ONLY the complete, compilable code in a single \`\`\`cpp block, AND a complete Wokwi circuit definition in a \`\`\`circuit block (JSON format). Include comments explaining key sections.
 Do NOT include explanations outside the code block.`;
 
 let mainWindow: BrowserWindow | null = null;
@@ -54,6 +56,7 @@ const createWindow = () => {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
       nodeIntegration: false,
       contextIsolation: true,
+      webviewTag: true,
     },
     title: 'FirmwareForge',
   });
@@ -340,7 +343,7 @@ ipcMain.handle('serial:connect', async (_event: IpcMainInvokeEvent, { port, baud
   try {
     serialProcess = spawn('arduino-cli', [
       'monitor', '-p', port,
-      '--config', `speed=${baud}`,
+      '--config', `baudrate=${baud},dtr=off,rts=off`,
     ]);
 
     serialProcess.stdout?.on('data', (d: Buffer) => {
@@ -378,8 +381,9 @@ ipcMain.handle('serial:send', async (_event: IpcMainInvokeEvent, { data }: { dat
   }
 });
 
-// ─── Gemini AI Handlers ───────────────────────────────────────────────────────
+// ─── AI Provider Layer ────────────────────────────────────────────────────────
 const GEMINI_MODEL = 'gemini-2.5-flash';
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
 
 const getGenAI = (): GoogleGenAI => {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -389,27 +393,77 @@ const getGenAI = (): GoogleGenAI => {
   return new GoogleGenAI({ apiKey });
 };
 
-// Retry wrapper with exponential backoff for 429 rate-limit errors
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
+const getGroq = (): Groq => {
+  const apiKey = process.env.GROQ_API;
+  if (!apiKey) {
+    throw new Error('GROQ_API key not set. Cannot fall back.');
+  }
+  return new Groq({ apiKey });
+};
+
+function isRateLimitError(err: any): boolean {
+  return (
+    err?.status === 429 ||
+    err?.message?.includes('429') ||
+    err?.message?.includes('Too Many Requests') ||
+    err?.message?.includes('quota') ||
+    err?.message?.includes('RESOURCE_EXHAUSTED')
+  );
+}
+
+// Groq-based fallback: simple chat completion
+async function groqGenerate(
+  systemPrompt: string,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+): Promise<string> {
+  const groq = getGroq();
+  const completion = await groq.chat.completions.create({
+    model: GROQ_MODEL,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      ...messages,
+    ],
+    temperature: 0.7,
+    max_tokens: 8192,
+  });
+  return completion.choices?.[0]?.message?.content ?? '';
+}
+
+// Retry Gemini with exponential backoff, then fall back to Groq on rate-limit
+async function withFallback(
+  geminiFn: () => Promise<string>,
+  groqMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  systemPrompt: string,
+  maxRetries = 3
+): Promise<string> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      return await fn();
+      return await geminiFn();
     } catch (err: any) {
-      const is429 = err?.status === 429 ||
-        err?.message?.includes('429') ||
-        err?.message?.includes('Too Many Requests') ||
-        err?.message?.includes('quota');
-      if (is429 && attempt < maxRetries) {
+      if (isRateLimitError(err) && attempt < maxRetries) {
         const delay = Math.pow(2, attempt) * 2000 + Math.random() * 1000;
         console.log(`[Gemini] Rate limited — retrying in ${Math.round(delay / 1000)}s (attempt ${attempt + 1}/${maxRetries})`);
         await new Promise(r => setTimeout(r, delay));
         continue;
       }
-      throw err;
+      // Gemini failed after retries — try Groq fallback
+      if (isRateLimitError(err)) {
+        console.log('[AI] Gemini rate-limit exhausted → falling back to Groq');
+        try {
+          const result = await groqGenerate(systemPrompt, groqMessages);
+          return `> ⚡ *Response via Groq (Gemini rate-limited)*\n\n${result}`;
+        } catch (groqErr: any) {
+          console.error('[Groq] Fallback also failed:', groqErr.message);
+          throw new Error(`Gemini rate-limited and Groq fallback failed: ${groqErr.message}`);
+        }
+      }
+      throw err; // Non-rate-limit error — propagate as-is
     }
   }
   throw new Error('Unreachable');
 }
+
+// ─── AI Handlers ──────────────────────────────────────────────────────────────
 
 ipcMain.handle('ai:chat', async (
   _event: IpcMainInvokeEvent,
@@ -426,15 +480,26 @@ ipcMain.handle('ai:chat', async (
 
   const lastMsg = messages[messages.length - 1];
 
-  return withRetry(async () => {
-    const chat = ai.chats.create({
-      model: GEMINI_MODEL,
-      config: { systemInstruction: SYSTEM_PROMPT },
-      history,
-    });
-    const result = await chat.sendMessage({ message: contextPrefix + lastMsg.content });
-    return result.text ?? '';
-  });
+  // Build Groq-compatible messages for fallback
+  const groqMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = messages.slice(0, -1).map((m) => ({
+    role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: m.content,
+  }));
+  groqMessages.push({ role: 'user', content: contextPrefix + lastMsg.content });
+
+  return withFallback(
+    async () => {
+      const chat = ai.chats.create({
+        model: GEMINI_MODEL,
+        config: { systemInstruction: SYSTEM_PROMPT },
+        history,
+      });
+      const result = await chat.sendMessage({ message: contextPrefix + lastMsg.content });
+      return result.text ?? '';
+    },
+    groqMessages,
+    SYSTEM_PROMPT
+  );
 });
 
 ipcMain.handle('ai:plan', async (
@@ -443,7 +508,7 @@ ipcMain.handle('ai:plan', async (
 ) => {
   const ai = getGenAI();
 
-const prompt = `Generate a detailed implementation plan for the following embedded project on **${board}**:
+  const prompt = `Generate a detailed implementation plan for the following embedded project on **${board}**:
 
 "${description}"
 
@@ -460,14 +525,18 @@ Output a Markdown plan with:
 5. Step-by-step implementation tasks (numbered list, e.g. 1., 2., 3.)
 6. Wiring/pin assignment table`;
 
-  return withRetry(async () => {
-    const result = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: { systemInstruction: SYSTEM_PROMPT },
-    });
-    return result.text ?? '';
-  });
+  return withFallback(
+    async () => {
+      const result = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: prompt,
+        config: { systemInstruction: SYSTEM_PROMPT },
+      });
+      return result.text ?? '';
+    },
+    [{ role: 'user', content: prompt }],
+    SYSTEM_PROMPT
+  );
 });
 
 ipcMain.handle('ai:build', async (
@@ -490,14 +559,18 @@ ${code.slice(0, 1500)}
 
 Respond with ONLY the complete, compilable Arduino/C++ code in a single \`\`\`cpp block. The code should incorporate all previous steps and this new step. Include all necessary #include statements.`;
 
-  return withRetry(async () => {
-    const result = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: { systemInstruction: SYSTEM_PROMPT },
-    });
-    return result.text ?? '';
-  });
+  return withFallback(
+    async () => {
+      const result = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: prompt,
+        config: { systemInstruction: SYSTEM_PROMPT },
+      });
+      return result.text ?? '';
+    },
+    [{ role: 'user', content: prompt }],
+    SYSTEM_PROMPT
+  );
 });
 
 ipcMain.handle('ai:generateTodos', async (
@@ -516,14 +589,18 @@ ${planContext.slice(0, 3000)}
 - [ ] Step 2 description
 Do not add introductory or concluding text. Just the checkboxes.`;
 
-  return withRetry(async () => {
-    const result = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: { systemInstruction: SYSTEM_PROMPT },
-    });
-    return result.text ?? '';
-  });
+  return withFallback(
+    async () => {
+      const result = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: prompt,
+        config: { systemInstruction: SYSTEM_PROMPT },
+      });
+      return result.text ?? '';
+    },
+    [{ role: 'user', content: prompt }],
+    SYSTEM_PROMPT
+  );
 });
 
 // Chat Guide — guidance only, no code output
@@ -542,15 +619,25 @@ ipcMain.handle('ai:chatGuide', async (
 
   const lastMsg = messages[messages.length - 1];
 
-  return withRetry(async () => {
-    const chat = ai.chats.create({
-      model: GEMINI_MODEL,
-      config: { systemInstruction: CHAT_GUIDE_PROMPT },
-      history,
-    });
-    const result = await chat.sendMessage({ message: contextPrefix + lastMsg.content });
-    return result.text ?? '';
-  });
+  const groqMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = messages.slice(0, -1).map((m) => ({
+    role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: m.content,
+  }));
+  groqMessages.push({ role: 'user', content: contextPrefix + lastMsg.content });
+
+  return withFallback(
+    async () => {
+      const chat = ai.chats.create({
+        model: GEMINI_MODEL,
+        config: { systemInstruction: CHAT_GUIDE_PROMPT },
+        history,
+      });
+      const result = await chat.sendMessage({ message: contextPrefix + lastMsg.content });
+      return result.text ?? '';
+    },
+    groqMessages,
+    CHAT_GUIDE_PROMPT
+  );
 });
 
 // Fast Build — immediate code generation
@@ -571,12 +658,45 @@ ${code.slice(0, 2000)}
 
 Respond with ONLY the complete, compilable Arduino/C++ code in a single \`\`\`cpp block.`;
 
-  return withRetry(async () => {
-    const result = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: { systemInstruction: FAST_BUILD_PROMPT },
-    });
-    return result.text ?? '';
-  });
+  return withFallback(
+    async () => {
+      const result = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: prompt,
+        config: { systemInstruction: FAST_BUILD_PROMPT },
+      });
+      return result.text ?? '';
+    },
+    [{ role: 'user', content: prompt }],
+    FAST_BUILD_PROMPT
+  );
+});
+
+// Generate Circuit — standalone circuit generation
+ipcMain.handle('ai:generateCircuit', async (
+  _event: IpcMainInvokeEvent,
+  { code, board }: { code: string; board: string }
+) => {
+  const ai = getGenAI();
+
+  const prompt = `Analyze this code for **${board}**:
+
+\`\`\`cpp
+${code.slice(0, 3000)}
+\`\`\`
+
+Based ONLY on the code components (like LEDs, sensors, etc. mapped to pins), generate a complete Wokwi circuit definition in a single \`\`\`circuit block (JSON format with parts and connections arrays). Include the main board. Do NOT output any other text or explanations.`;
+
+  return withFallback(
+    async () => {
+      const result = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: prompt,
+        config: { systemInstruction: SYSTEM_PROMPT },
+      });
+      return result.text ?? '';
+    },
+    [{ role: 'user', content: prompt }],
+    SYSTEM_PROMPT
+  );
 });

@@ -1564,6 +1564,238 @@ input, textarea, select { font-family: var(--font-ui); }
   padding: 2px 0;
   transition: color var(--transition);
 }
-.lib-suggest-search-btn:hover {
-  color: var(--accent-bright);
+
+/* ─── Editor View Toggle ─────────────────────────────────────────────────── */
+.editor-view-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.editor-view-toggle-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 16px;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.editor-view-toggle-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.editor-view-toggle-btn.active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: rgba(0, 151, 157, 0.25);
+  box-shadow: 0 0 10px rgba(0, 151, 157, 0.1);
+}
+
+.editor-view-toggle-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* ─── Simulation View ────────────────────────────────────────────────────── */
+.simulation-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  background: #ffffff;
+}
+
+.simulation-container.empty {
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-primary);
+  color: var(--text-muted);
+  text-align: center;
+  gap: 12px;
+}
+
+.sim-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(244, 71, 71, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.text-error { color: var(--error); }
+
+.sim-toolbar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 10;
+}
+
+.sim-restart-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  transition: all var(--transition);
+}
+
+.sim-restart-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ─── Circuit Diagram Renderer (Wokwi Elements) ─────────────────────────────── */
+.circuit-diagram-wrap {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  background: #0f1729;
+  background-image:
+    radial-gradient(circle, rgba(255,255,255,0.04) 1px, transparent 1px);
+  background-size: 24px 24px;
+  user-select: none;
+}
+
+.circuit-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 3000px;
+  height: 2000px;
+}
+
+.wokwi-wire-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.wokwi-part-container {
+  z-index: 2;
+  display: inline-block;
+}
+
+.wokwi-part-element {
+  filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5));
+}
+
+.wokwi-part-label {
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(255,255,255,0.7);
+  margin-top: 2px;
+  letter-spacing: 0.3px;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+  font-family: var(--font-mono);
+}
+
+.wokwi-fallback-part {
+  width: 80px;
+  height: 48px;
+  border-radius: 6px;
+  background: #3a3a4a;
+  border: 1px solid rgba(255,255,255,0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255,255,255,0.7);
+  text-transform: capitalize;
+}
+
+.sim-info-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 14px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.circuit-zoom-controls {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  z-index: 10;
+}
+
+.circuit-zoom-controls button {
+  background: none;
+  border: none;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 3px;
+  transition: background var(--transition);
+  line-height: 1;
+}
+
+.circuit-zoom-controls button:hover {
+  background: var(--bg-hover);
+}
+
+.circuit-zoom-controls span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-width: 36px;
+  text-align: center;
+}
+
+/* ─── Diff Viewer ───────────────────────────────────────────────────────── */
+.diff-added {
+  background-color: rgba(46, 160, 67, 0.15);
+  color: #7ee787;
+}
+
+.diff-removed {
+  background-color: rgba(248, 81, 73, 0.15);
+  color: #ffa198;
+}
+
+.diff-neutral {
+  color: inherit;
 }
