@@ -638,13 +638,63 @@ export function resolveWireColor(color: string, index: number): string {
   return WIRE_PALETTE[index % WIRE_PALETTE.length];
 }
 
+/** Approximate rendered size of a monospace wire label, including padding for its halo box. */
+export function estimateLabelSize(text: string, fontSize = 9): { w: number; h: number } {
+  return { w: Math.ceil(text.length * fontSize * 0.62) + 10, h: fontSize + 6 };
+}
+
+export interface LabelBox { x: number; y: number; w: number; h: number }
+
+/**
+ * Nudge overlapping label boxes apart (label x/y are box centers).
+ * Deterministic relaxation: each overlapping pair is pushed along its
+ * smaller penetration axis, half each. Returns adjusted centers in input order.
+ */
+export function resolveLabelCollisions(labels: LabelBox[]): Point[] {
+  const pos = labels.map(l => ({ x: l.x, y: l.y }));
+  const pad = 3;
+  for (let pass = 0; pass < 16; pass++) {
+    let moved = false;
+    for (let i = 0; i < labels.length; i++) {
+      for (let j = i + 1; j < labels.length; j++) {
+        const dx = pos[j].x - pos[i].x;
+        const dy = pos[j].y - pos[i].y;
+        const overlapX = (labels[i].w + labels[j].w) / 2 + pad - Math.abs(dx);
+        const overlapY = (labels[i].h + labels[j].h) / 2 + pad - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          if (overlapY <= overlapX) {
+            const push = overlapY / 2 + 0.5;
+            const dir = dy >= 0 ? 1 : -1;
+            pos[i].y -= push * dir;
+            pos[j].y += push * dir;
+          } else {
+            const push = overlapX / 2 + 0.5;
+            const dir = dx >= 0 ? 1 : -1;
+            pos[i].x -= push * dir;
+            pos[j].x += push * dir;
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return pos;
+}
+
 /**
  * Route a wire between two pins as an orthogonal path with short exit stubs
  * leaving each part along its pin's outward edge. `stagger` (0-based count
  * of wires already using these pins) fans parallel wires apart near the
  * parts instead of growing a global detour per wire index.
+ *
+ * The returned label is the CENTER of the label box, offset perpendicular
+ * off the longest segment (above a horizontal run, right of a vertical one)
+ * and shifted along that segment by stagger so parallel-wire labels don't
+ * stack at the same spot. Pass the estimated labelWidth/fontSize so the
+ * halo box clears the wire.
  */
-export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, stagger = 0): { path: string; label: Point } {
+export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, stagger = 0, labelWidth = 0, fontSize = 9): { path: string; label: Point } {
   const dirA = exitDirection(a, aCenter);
   const dirB = exitDirection(b, bCenter);
   const stub = 26 + Math.min(stagger, 6) * 10;
@@ -670,14 +720,29 @@ export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, st
   // Drop duplicate / collinear-ish consecutive points
   const clean = pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.5 || Math.abs(p.y - pts[i - 1].y) > 0.5);
 
-  // Label at the midpoint of the longest segment, nudged up 6px
-  let label: Point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 6 };
+  // Label: center offset perpendicular off the longest segment, shifted
+  // along it by stagger so labels of parallel wires spread out.
+  const labelH = fontSize + 6;
+  let label: Point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - labelH / 2 - 3 };
   let longest = -1;
+  let longestIdx = -1;
   for (let i = 0; i < clean.length - 1; i++) {
     const len = Math.abs(clean[i + 1].x - clean[i].x) + Math.abs(clean[i + 1].y - clean[i].y);
-    if (len > longest) {
-      longest = len;
-      label = { x: (clean[i].x + clean[i + 1].x) / 2, y: (clean[i].y + clean[i + 1].y) / 2 - 6 };
+    if (len > longest) { longest = len; longestIdx = i; }
+  }
+  if (longestIdx >= 0) {
+    const p = clean[longestIdx];
+    const q = clean[longestIdx + 1];
+    let frac = 0.5;
+    if (longest > 60) {
+      frac = Math.min(0.78, Math.max(0.22, 0.5 + ((stagger % 5) - 2) * 0.07));
+    }
+    const mx = p.x + (q.x - p.x) * frac;
+    const my = p.y + (q.y - p.y) * frac;
+    if (Math.abs(q.y - p.y) < Math.abs(q.x - p.x)) {
+      label = { x: mx, y: my - labelH / 2 - 3 }; // horizontal run: sit above it
+    } else {
+      label = { x: mx + labelWidth / 2 + 7, y: my }; // vertical run: sit right of it
     }
   }
 

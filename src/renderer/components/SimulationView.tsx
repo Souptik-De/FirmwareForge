@@ -3,7 +3,7 @@ import { useApp } from '../AppContext';
 import {
   TYPE_TO_TAG, getPartSize, getPartLabel, getFallbackPinPos, KNOWN_PIN_OFFSETS,
   rotatePoint, parseCircuit, extractCircuitJson, computeBounds, fitTransform,
-  routeWire, resolveWireColor, hashCode,
+  routeWire, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
 } from '../circuit';
 import type { CircuitPart, CircuitConnection } from '../circuit';
 
@@ -127,12 +127,13 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded }: {
 });
 
 // ─── Wire renderer (SVG overlay) ─────────────────────────────────────────────
-const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height }: {
+const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom }: {
   connections: CircuitConnection[];
   parts: CircuitPart[];
   partMap: Record<string, { cx: number; cy: number }>;
   width: number;
   height: number;
+  zoom: number;
 }) {
   const partById = useMemo(() => {
     const map: Record<string, CircuitPart> = {};
@@ -190,11 +191,26 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
   // further than the previous one based on its global index.
   const pinUseCounts = new Map<string, number>();
 
-  const wireElements = connections.map((conn, i) => {
+  // Label size grows slightly as the user zooms out so text stays legible
+  // at fit-to-view scales instead of shrinking to ~5px on screen.
+  const fontSize = Math.min(13, Math.max(9, 9 / Math.max(zoom, 0.2)));
+
+  const wires: Array<{
+    path: string;
+    a: { cx: number; cy: number };
+    b: { cx: number; cy: number };
+    color: string;
+    text: string;
+    label: { x: number; y: number };
+    labelW: number;
+    labelH: number;
+  }> = [];
+
+  connections.forEach((conn, i) => {
     const { from, to, color } = conn;
     const a = findPin(from);
     const b = findPin(to);
-    if (!a || !b) return null;
+    if (!a || !b) return;
 
     const fromKey = from.toLowerCase();
     const toKey = to.toLowerCase();
@@ -210,51 +226,22 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
       return { x: (p.left || 0) + s.w / 2, y: (p.top || 0) + s.h / 2 };
     };
 
+    const text = `${from} → ${to}`;
+    const est = estimateLabelSize(text, fontSize);
     const { path, label } = routeWire(
       { x: a.cx, y: a.cy },
       { x: b.cx, y: b.cy },
       centerOf(partA, a),
       centerOf(partB, b),
       stagger,
+      est.w,
+      fontSize,
     );
-    const wireColor = resolveWireColor(color, i);
-
-    return (
-      <g key={`wire-${i}`}>
-        <path
-          d={path}
-          stroke="rgba(0,0,0,0.4)"
-          strokeWidth={5}
-          fill="none"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        <path
-          d={path}
-          stroke={wireColor}
-          strokeWidth={2.5}
-          fill="none"
-          strokeOpacity={0.95}
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        <circle cx={a.cx} cy={a.cy} r={4} fill={wireColor} stroke="#000" strokeWidth={1} opacity={0.9} />
-        <circle cx={b.cx} cy={b.cy} r={4} fill={wireColor} stroke="#000" strokeWidth={1} opacity={0.9} />
-        <text
-          x={label.x}
-          y={label.y}
-          textAnchor="middle"
-          fill={wireColor}
-          fontSize={9}
-          fontFamily="monospace"
-          fontWeight="bold"
-          style={{ textShadow: '0 0 4px rgba(0,0,0,0.8), 0 1px 2px rgba(0,0,0,0.9)' } as React.CSSProperties}
-        >
-          {`${from} → ${to}`}
-        </text>
-      </g>
-    );
+    wires.push({ path, a, b, color: resolveWireColor(color, i), text, label, labelW: est.w, labelH: est.h });
   });
+
+  // Spread colliding labels apart before painting anything.
+  const resolvedLabels = resolveLabelCollisions(wires.map(w => ({ x: w.label.x, y: w.label.y, w: w.labelW, h: w.labelH })));
 
   return (
     <svg
@@ -269,11 +256,51 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
         zIndex: 5,
       }}
     >
-      {wireElements}
+      {/* Pass 1: every wire path + endpoints */}
+      {wires.map((w, i) => (
+        <g key={`wire-${i}`}>
+          <path d={w.path} stroke="rgba(0,0,0,0.4)" strokeWidth={5} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+          <path d={w.path} stroke={w.color} strokeWidth={2.5} fill="none" strokeOpacity={0.95} strokeLinejoin="round" strokeLinecap="round" />
+          <circle cx={w.a.cx} cy={w.a.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+          <circle cx={w.b.cx} cy={w.b.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+        </g>
+      ))}
+      {/* Pass 2: labels on top, each with a dark halo so no wire can strike
+          through the text, at collision-resolved positions */}
+      {wires.map((w, i) => {
+        const lx = resolvedLabels[i].x;
+        const ly = resolvedLabels[i].y;
+        return (
+          <g key={`label-${i}`}>
+            <rect
+              x={lx - w.labelW / 2}
+              y={ly - w.labelH / 2}
+              width={w.labelW}
+              height={w.labelH}
+              rx={3}
+              fill="#0f1729"
+              fillOpacity={0.88}
+              stroke={w.color}
+              strokeOpacity={0.3}
+            />
+            <text
+              x={lx}
+              y={ly}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill={w.color}
+              fontSize={fontSize}
+              fontFamily="monospace"
+              fontWeight="bold"
+            >
+              {w.text}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 });
-
 // ─── Main SimulationView ─────────────────────────────────────────────────────
 export default function SimulationView() {
   const { circuitJson, editorCode, selectedBoard, setCircuitJson, activeFileId } = useApp();
@@ -576,7 +603,7 @@ export default function SimulationView() {
           ))}
 
           {/* Wire overlay (rendered after parts so it's on top) */}
-          <WireOverlay connections={connections} parts={parts} partMap={partCenters} width={bounds.width} height={bounds.height} />
+          <WireOverlay connections={connections} parts={parts} partMap={partCenters} width={bounds.width} height={bounds.height} zoom={zoom} />
         </div>
       </div>
 
