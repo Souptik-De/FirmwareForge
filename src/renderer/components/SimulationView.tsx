@@ -465,8 +465,8 @@ const PinNameOverlay = React.memo(function PinNameOverlay({ parts, partPins, par
 const NO_BODY_DRAG_TYPES = new Set(['wokwi-potentiometer', 'wokwi-slide-potentiometer', 'wokwi-rotary-dialer']);
 
 type PickerState =
-  | { kind: 'wire'; key: string; label: string; x: number; y: number }
-  | { kind: 'part'; partId: string; label: string; x: number; y: number };
+  | { kind: 'wire'; key: string; label: string }
+  | { kind: 'part'; partId: string; label: string };
 
 export default function SimulationView() {
   const {
@@ -486,6 +486,8 @@ export default function SimulationView() {
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [selectedWireKey, setSelectedWireKey] = useState<string | null>(null);
   const [picker, setPicker] = useState<PickerState | null>(null);
+  // Pin names are opt-in per component: only shown after choosing them
+  const [pinNamesVisible, setPinNamesVisible] = useState<Record<string, boolean>>({});
   const [dragPos, setDragPos] = useState<{ id: string; left: number; top: number } | null>(null);
   const [isDraggingPart, setIsDraggingPart] = useState(false);
   const downPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -568,6 +570,7 @@ export default function SimulationView() {
     setSelectedPartId(null);
     setSelectedWireKey(null);
     setPicker(null);
+    setPinNamesVisible({});
     setDragPos(null);
   }, [circuitJson]);
 
@@ -738,26 +741,26 @@ export default function SimulationView() {
     if (wasDragClick(e.clientX, e.clientY)) return;
     setSelectedPartId(part.id);
     setSelectedWireKey(null);
-    if (COLORABLE_PART_TYPES.has(part.type)) {
-      setPicker({ kind: 'part', partId: part.id, label: `${part.id} color`, x: e.clientX, y: e.clientY });
-    } else {
-      setPicker(null);
-    }
+    // Clicking a component opens its options panel in the screen corner
+    setPicker({ kind: 'part', partId: part.id, label: part.id });
   }, [wasDragClick]);
 
   const handleWireClick = useCallback((key: string, label: string, x: number, y: number) => {
     if (wasDragClick(x, y)) return;
     setSelectedWireKey(key);
     setSelectedPartId(null);
-    setPicker({ kind: 'wire', key, label, x, y });
+    setPicker({ kind: 'wire', key, label });
   }, [wasDragClick]);
 
   const applyPickerColor = useCallback((color: string | null) => {
     if (!picker) return;
     if (picker.kind === 'wire') setWireColorOverride(picker.key, color);
     else setPartColorOverride(picker.partId, color);
-    setPicker(null);
   }, [picker, setWireColorOverride, setPartColorOverride]);
+
+  const togglePinNames = useCallback((partId: string) => {
+    setPinNamesVisible(prev => ({ ...prev, [partId]: !prev[partId] }));
+  }, []);
 
   const pickerHasOverride = picker?.kind === 'wire'
     ? !!wireColors[picker.key]
@@ -846,7 +849,7 @@ export default function SimulationView() {
           </button>
         )}
         <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', fontSize: 11 }}>
-          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover for labels · Click a wire/LED for colors · Drag components to move
+          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover for wire labels · Click a component for pin names / colors · Drag to move
         </span>
       </div>
 
@@ -919,7 +922,9 @@ export default function SimulationView() {
             partPins={partPins}
             partCenters={partCenters}
             visiblePartIds={new Set(
-              [hoveredPartId, selectedPartId].filter((id): id is string => !!id)
+              Object.keys(pinNamesVisible)
+                .filter(id => pinNamesVisible[id])
+                .map(id => id.toLowerCase())
             )}
             bounds={bounds}
             zoom={zoom}
@@ -935,34 +940,67 @@ export default function SimulationView() {
         <button onClick={fitToView} title="Fit diagram to view">⤢</button>
       </div>
 
-      {/* Recolor picker (click a wire or a colorable component) */}
+      {/* Component / wire options panel — always docked in the corner */}
       {picker && (
         <>
-          <div className="sim-color-backdrop" onClick={() => setPicker(null)} />
-          <div
-            className="sim-color-picker"
-            style={{
-              left: Math.min(picker.x, window.innerWidth - 250),
-              top: Math.min(picker.y, window.innerHeight - 140),
-            }}
-          >
-            <div className="sim-color-picker-title">{picker.label}</div>
-            <div className="sim-color-swatches">
-              {WIRE_COLOR_CHOICES.map(c => (
-                <button
-                  key={c}
-                  className="sim-color-swatch"
-                  style={{ background: c }}
-                  title={c}
-                  onClick={() => applyPickerColor(c)}
-                />
-              ))}
+          <div className="sim-color-backdrop" onClick={() => {
+            setPicker(null);
+            setSelectedPartId(null);
+            setSelectedWireKey(null);
+          }} />
+          <div className="sim-color-picker">
+            <div className="sim-panel-head">
+              <span className="sim-panel-title">{picker.label}</span>
+              <button className="sim-panel-close" title="Close" onClick={() => setPicker(null)}>×</button>
             </div>
-            {pickerHasOverride && (
-              <button className="sim-color-reset" onClick={() => applyPickerColor(null)}>
-                Reset color
+
+            {picker.kind === 'part' && (
+              <button
+                className={`sim-panel-row${pinNamesVisible[picker.partId] ? ' active' : ''}`}
+                onClick={() => togglePinNames(picker.partId)}
+              >
+                <span>🏷 Pin names</span>
+                <span className="sim-panel-value">{pinNamesVisible[picker.partId] ? 'On' : 'Off'}</span>
               </button>
             )}
+
+            {(picker.kind === 'wire' || COLORABLE_PART_TYPES.has(
+              effectiveParts.find(p => p.id === picker.partId)?.type || ''
+            )) && (
+              <div className="sim-panel-section">
+                <div className="sim-panel-label">{picker.kind === 'wire' ? 'Wire color' : 'Component color'}</div>
+                <div className="sim-color-swatches">
+                  {WIRE_COLOR_CHOICES.map(c => (
+                    <button
+                      key={c}
+                      className="sim-color-swatch"
+                      style={{ background: c }}
+                      title={c}
+                      onClick={() => applyPickerColor(c)}
+                    />
+                  ))}
+                </div>
+                {pickerHasOverride && (
+                  <button className="sim-color-reset" onClick={() => applyPickerColor(null)}>
+                    Reset to original color
+                  </button>
+                )}
+              </div>
+            )}
+
+            {picker.kind === 'part' && partPositions[picker.partId] && (
+              <button
+                className="sim-panel-row"
+                onClick={() => {
+                  setPartPositionOverride(picker.partId, null);
+                  setPinNamesVisible(prev => ({ ...prev, [picker.partId]: false }));
+                }}
+              >
+                <span>↺ Reset position</span>
+              </button>
+            )}
+
+            <div className="sim-panel-foot">Click empty canvas or press Esc to deselect</div>
           </div>
         </>
       )}

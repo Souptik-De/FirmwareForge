@@ -6,28 +6,39 @@
 <title>Interactive Circuit Simulator</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; background: #0b1220; color: #e6edf7; font-family: "Segoe UI", system-ui, sans-serif; }
-  .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #111a2e; border-bottom: 1px solid #26334d; flex-wrap: wrap; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #0b1220; color: #e6edf7; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #111a2e; border-bottom: 1px solid #26334d; flex-wrap: wrap; flex-shrink: 0; }
   .title { font-weight: 700; font-size: 15px; }
   .switch { display: flex; gap: 6px; margin-left: 8px; }
   .switch button { background: #1b2947; color: #93a4bd; border: 1px solid #26334d; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
   .switch button.active { background: #123d24; color: #44ff88; border-color: rgba(68,255,136,.5); }
   .bar .spacer { flex: 1; }
   #zoomPct { font-size: 12px; color: #93a4bd; font-family: Consolas, monospace; min-width: 44px; text-align: right; }
-  .hint { padding: 6px 14px; font-size: 12px; color: #93a4bd; background: #0f1729; border-bottom: 1px solid #26334d; }
-  #viewport { position: relative; height: 500px; overflow: hidden; background: #0f1729;
+  .hint { padding: 6px 14px; font-size: 12px; color: #93a4bd; background: #0f1729; border-bottom: 1px solid #26334d; flex-shrink: 0; }
+  #viewport { position: relative; flex: 1; min-height: 240px; overflow: hidden; background: #0f1729;
     background-image: radial-gradient(circle, rgba(255,255,255,.05) 1px, transparent 1px); background-size: 24px 24px; cursor: grab; }
   #viewport.dragging { cursor: grabbing; }
   #canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
   .part-wrap { position: absolute; z-index: 2; cursor: grab; }
   .part-wrap.selected { outline: 2px dashed #44ff88; outline-offset: 3px; border-radius: 6px; }
-  .pin-name { position: absolute; left: 7px; top: 50%; transform: translateY(-50%); font-size: 8px; line-height: 1; color: #8dffb0; font-family: Consolas, monospace; text-shadow: 0 1px 2px rgba(0,0,0,.9); pointer-events: none; white-space: nowrap; }
   .part-label { text-align: center; font-size: min(20px, calc(12px * var(--sim-zoom-inv, 1))); font-weight: 700; color: rgba(255,255,255,.9); margin-top: 2px; font-family: Consolas, monospace; text-shadow: 0 1px 3px rgba(0,0,0,.8); opacity: 0; transition: opacity .15s ease; }
   .part-wrap:hover .part-label, .part-wrap.selected .part-label { background: rgba(11,18,32,.92); border: 1px solid rgba(68,255,136,.45); border-radius: 3px; padding: 1px 6px; display: inline-block; }
   .part-wrap:hover .part-label, .part-wrap.selected .part-label { opacity: 1; }
   .sim-color-backdrop { position: fixed; inset: 0; z-index: 60; }
-  .sim-color-picker { position: fixed; z-index: 61; background: #111a2e; border: 1px solid #26334d; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.5); padding: 10px 12px; width: 232px; }
-  .sim-color-picker-title { font-size: 11px; font-weight: 600; color: #93a4bd; margin-bottom: 8px; font-family: Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sim-color-picker { position: fixed; left: 16px; bottom: 16px; z-index: 61; background: #111a2e; border: 1px solid #2b3a58; border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.55); padding: 12px 14px 10px; width: 236px; }
+  .sim-panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .sim-panel-title { flex: 1; font-size: 13px; font-weight: 700; color: #e6edf7; font-family: Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sim-panel-close { border: none; background: none; color: #93a4bd; font-size: 17px; line-height: 1; cursor: pointer; padding: 0 2px; }
+  .sim-panel-close:hover { color: #fff; }
+  .sim-panel-section { margin-top: 6px; }
+  .sim-panel-label { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: #93a4bd; margin-bottom: 7px; }
+  .sim-panel-row { display: flex; align-items: center; justify-content: space-between; width: 100%; background: rgba(255,255,255,.03); border: 1px solid #2b3a58; border-radius: 6px; color: #e6edf7; font-family: inherit; font-size: 12px; padding: 7px 9px; cursor: pointer; margin-bottom: 6px; }
+  .sim-panel-row:hover { border-color: #44ff88; }
+  .sim-panel-row.active { border-color: #44ff88; background: rgba(68,255,136,.09); }
+  .sim-panel-value { font-size: 10px; font-weight: 700; color: #93a4bd; }
+  .sim-panel-row.active .sim-panel-value { color: #44ff88; }
+  .sim-panel-foot { margin-top: 9px; font-size: 10px; color: #93a4bd; }
   .sim-color-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
   .sim-color-swatch { width: 26px; height: 26px; border-radius: 6px; border: 1px solid rgba(255,255,255,.25); cursor: pointer; padding: 0; }
   .sim-color-swatch:hover { transform: scale(1.15); border-color: #fff; }
@@ -39,7 +50,7 @@
   .zoomctl { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 4px; z-index: 40; }
   .zoomctl button { width: 30px; height: 30px; background: #111a2e; color: #e6edf7; border: 1px solid #26334d; border-radius: 6px; cursor: pointer; font-size: 15px; }
   .zoomctl button:hover { border-color: #44ff88; color: #44ff88; }
-  #issues { min-height: 58px; max-height: 58px; overflow: hidden; padding: 8px 14px; font-size: 12px; color: #ffd28a; background: rgba(255,176,32,.06); border-top: 1px solid #26334d; line-height: 1.5; }
+  #issues { min-height: 58px; max-height: 58px; overflow: hidden; padding: 8px 14px; font-size: 12px; color: #ffd28a; background: rgba(255,176,32,.06); border-top: 1px solid #26334d; line-height: 1.5; flex-shrink: 0; }
   #issues.ok { color: #93a4bd; }
 </style>
 </head>
@@ -54,7 +65,7 @@
   <span class="spacer"></span>
   <span id="zoomPct">100%</span>
 </div>
-<div class="hint">Drag empty space to pan · scroll to zoom · double-click to fit · hover for labels · click a wire/LED for colors · drag components to move · pushbuttons latch and potentiometers drag!</div>
+<div class="hint">Drag empty space to pan · scroll to zoom · double-click to fit · hover a wire for its label · click a component for pin names / colors · drag to move · pushbuttons and pots stay interactive</div>
 <div id="viewport">
   <div id="canvas"></div>
   <div id="loading">Loading components…</div>
@@ -67,9 +78,20 @@
 <div id="issues" class="issues ok">Ready.</div>
 <div id="pickerBackdrop" class="sim-color-backdrop" style="display:none"></div>
 <div id="picker" class="sim-color-picker" style="display:none">
-  <div id="pickerTitle" class="sim-color-picker-title"></div>
-  <div id="pickerSwatches" class="sim-color-swatches"></div>
-  <button id="pickerReset" class="sim-color-reset" style="display:none">Reset color</button>
+  <div class="sim-panel-head">
+    <span id="pickerTitle" class="sim-panel-title"></span>
+    <button id="pickerClose" class="sim-panel-close" title="Close">×</button>
+  </div>
+  <button id="pickerPins" class="sim-panel-row" style="display:none">
+    <span>🏷 Pin names</span><span id="pickerPinsValue" class="sim-panel-value">Off</span>
+  </button>
+  <div id="pickerColorSection" class="sim-panel-section">
+    <div id="pickerColorLabel" class="sim-panel-label">Component color</div>
+    <div id="pickerSwatches" class="sim-color-swatches"></div>
+    <button id="pickerReset" class="sim-color-reset" style="display:none">Reset to original color</button>
+  </div>
+  <button id="pickerResetPos" class="sim-panel-row" style="display:none">↺ Reset position</button>
+  <div class="sim-panel-foot">Click empty canvas or press Esc to deselect</div>
 </div>
 
 <script>
@@ -12485,6 +12507,7 @@ function fit() {
 let hoveredWireIdx = null;
 let hoveredPartIdDemo = null;
 let selectedWireKeyDemo = null;
+let currentCircuitIdx = 1;
 let selectedPartIdDemo = null;
 let downPosDemo = null;
 let partDragDemo = null;
@@ -12494,12 +12517,15 @@ const partColorOverrides = new Map();
 const NO_BODY_DRAG = new Set(['wokwi-potentiometer', 'wokwi-slide-potentiometer', 'wokwi-rotary-dialer']);
 const movedTooFar = (x, y) => !!downPosDemo && Math.hypot(x - downPosDemo.x, y - downPosDemo.y) > 5;
 
+const pinNamesWanted = new Set();
+
 function refreshWireVisibility() {
   if (!current || !current.wireDom) return;
   const partId = hoveredPartIdDemo || selectedPartIdDemo;
   if (current.pinCallouts) {
     current.pinCallouts.forEach((groups, pid) => {
-      groups.forEach(g => { g.style.display = (!!partId && pid === partId) ? '' : 'none'; });
+      // Pin names are opt-in: only shown after choosing them in the panel
+      groups.forEach(g => { g.style.display = pinNamesWanted.has(pid) ? '' : 'none'; });
     });
   }
   current.wireDom.forEach((wd, i) => {
@@ -12514,17 +12540,23 @@ function refreshWireVisibility() {
 function attachPartHover() {
   canvas.querySelectorAll('.part-wrap').forEach(wrap => {
     const pid = wrap.dataset.partId;
+    // Hover only highlights the part's wires — pin names require a choice
     wrap.addEventListener('mouseenter', () => { hoveredPartIdDemo = pid; refreshWireVisibility(); });
     wrap.addEventListener('mouseleave', () => { hoveredPartIdDemo = null; refreshWireVisibility(); });
   });
 }
 
-// ─── Recolor picker ───────────────────────────────────────────────────────────
+// ─── Corner options panel ─────────────────────────────────────────────────────
 const pickerEl = document.getElementById('picker');
 const pickerBackdropEl = document.getElementById('pickerBackdrop');
 const pickerTitleEl = document.getElementById('pickerTitle');
 const pickerSwatchesEl = document.getElementById('pickerSwatches');
 const pickerResetEl = document.getElementById('pickerReset');
+const pickerPinsEl = document.getElementById('pickerPins');
+const pickerPinsValueEl = document.getElementById('pickerPinsValue');
+const pickerColorSectionEl = document.getElementById('pickerColorSection');
+const pickerColorLabelEl = document.getElementById('pickerColorLabel');
+const pickerResetPosEl = document.getElementById('pickerResetPos');
 let pickerState = null;
 
 WIRE_COLOR_CHOICES.forEach(c => {
@@ -12535,8 +12567,41 @@ WIRE_COLOR_CHOICES.forEach(c => {
   btn.addEventListener('click', () => applyPickerColor(c));
   pickerSwatchesEl.appendChild(btn);
 });
-pickerBackdropEl.addEventListener('click', closePicker);
+pickerBackdropEl.addEventListener('click', () => {
+  closePicker();
+  selectedPartIdDemo = null;
+  selectedWireKeyDemo = null;
+  syncSelectionClasses();
+  refreshWireVisibility();
+});
+document.getElementById('pickerClose').addEventListener('click', closePicker);
 pickerResetEl.addEventListener('click', () => applyPickerColor(null));
+pickerPinsEl.addEventListener('click', () => {
+  if (!pickerState || pickerState.kind !== 'part') return;
+  const pid = pickerState.partId;
+  if (pinNamesWanted.has(pid)) pinNamesWanted.delete(pid); else pinNamesWanted.add(pid);
+  updatePanel();
+  refreshWireVisibility();
+});
+pickerResetPosEl.addEventListener('click', () => {
+  if (!pickerState || pickerState.kind !== 'part') return;
+  const pid = pickerState.partId;
+  const part = current && current.byId[pid];
+  const orig = CIRCUITS[currentCircuitIdx].json.parts.find(p => p.id === pid);
+  if (part && orig) {
+    part.left = orig.left; part.top = orig.top;
+    const wrap = canvas.querySelector(`[data-part-id="${pid}"]`);
+    if (wrap) { wrap.style.left = part.left + 'px'; wrap.style.top = part.top + 'px'; }
+    current.bounds = computeBounds(current.parsed.parts);
+    current.partMap = computePartMap(current.parsed.parts, current.pins, false);
+    canvas.style.width = current.bounds.width + 'px';
+    canvas.style.height = current.bounds.height + 'px';
+    buildWireLayer();
+  }
+  pinNamesWanted.delete(pid);
+  refreshWireVisibility();
+  updatePanel();
+});
 window.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   closePicker();
@@ -12552,32 +12617,60 @@ function closePicker() {
   pickerEl.style.display = 'none';
   pickerBackdropEl.style.display = 'none';
 }
-function showPicker(label, x, y, hasOverride) {
-  pickerTitleEl.textContent = label;
-  pickerResetEl.style.display = hasOverride ? '' : 'none';
+
+function updatePanel() {
+  if (!pickerState) return;
+  const part = pickerState.kind === 'part' ? (current && current.byId[pickerState.partId]) : null;
+  pickerTitleEl.textContent = pickerState.label;
+  const colorable = part && COLORABLE_PART_TYPES.has(part.type);
+  pickerColorSectionEl.style.display = (pickerState.kind === 'wire' || colorable) ? '' : 'none';
+  pickerColorLabelEl.textContent = pickerState.kind === 'wire' ? 'Wire color' : 'Component color';
+  const hasColor = pickerState.kind === 'wire'
+    ? wireColorOverrides.has(pickerState.key)
+    : partColorOverrides.has(pickerState.partId);
+  pickerResetEl.style.display = hasColor ? '' : 'none';
+  const pinsOn = pickerState.kind === 'part' && pinNamesWanted.has(pickerState.partId);
+  pickerPinsEl.style.display = pickerState.kind === 'part' ? '' : 'none';
+  pickerPinsEl.classList.toggle('active', pinsOn);
+  pickerPinsValueEl.textContent = pinsOn ? 'On' : 'Off';
+  const moved = !!(part && pickerState.kind === 'part' && (
+    part.left !== undefined && part.top !== undefined &&
+    CIRCUITS[currentCircuitIdx].json.parts.some(p => p.id === pickerState.partId &&
+      (p.left !== part.left || p.top !== part.top))
+  ));
+  pickerResetPosEl.style.display = moved ? '' : 'none';
+}
+
+function showPicker(state) {
+  pickerState = state;
   pickerEl.style.display = 'block';
   pickerBackdropEl.style.display = 'block';
-  pickerEl.style.left = Math.min(x, window.innerWidth - 250) + 'px';
-  pickerEl.style.top = Math.min(y, window.innerHeight - 150) + 'px';
+  updatePanel();
 }
+
 function syncSelectionClasses() {
   canvas.querySelectorAll('.part-wrap').forEach(w => {
     w.classList.toggle('selected', w.dataset.partId === selectedPartIdDemo);
   });
 }
+
 function openPickerWire(w, x, y) {
   if (movedTooFar(x, y)) return;
   selectedWireKeyDemo = w.key;
   selectedPartIdDemo = null;
   syncSelectionClasses();
   refreshWireVisibility();
-  pickerState = { kind: 'wire', key: w.key };
-  showPicker(w.text, x, y, wireColorOverrides.has(w.key));
+  showPicker({ kind: 'wire', key: w.key, label: w.text });
 }
+
 function openPickerPart(partId, label, x, y) {
-  pickerState = { kind: 'part', partId };
-  showPicker(label, x, y, partColorOverrides.has(partId));
+  selectedPartIdDemo = partId;
+  selectedWireKeyDemo = null;
+  syncSelectionClasses();
+  refreshWireVisibility();
+  showPicker({ kind: 'part', partId, label });
 }
+
 function applyPickerColor(color) {
   if (!pickerState) return;
   if (pickerState.kind === 'wire') {
@@ -12592,12 +12685,12 @@ function applyPickerColor(color) {
       if (color) el.setAttribute('color', color);
       else {
         el.removeAttribute('color');
-        const orig = CIRCUITS.flatMap(c => c.json.parts).find(p => p.id === pid);
+        const orig = CIRCUITS[currentCircuitIdx].json.parts.find(p => p.id === pid);
         if (orig && orig.attrs && orig.attrs.color) el.setAttribute('color', orig.attrs.color);
       }
     }
   }
-  closePicker();
+  updatePanel();
 }
 
 function buildWireLayer() {
@@ -12771,6 +12864,32 @@ function scheduleWireRebuild() {
   rebuildTimer = setTimeout(buildWireLayer, 120);
 }
 
+// Rebuilt on every move so wires and pin callouts follow the component.
+function computePartMap(parsedParts, pinData, withDots) {
+  const map = {};
+  parsedParts.forEach(p => {
+    const s = getPartSize(p.type);
+    const cx = p.left + s.w / 2, cy = p.top + s.h / 2;
+    map[p.id.toLowerCase()] = { cx, cy };
+    const offsets = KNOWN_PIN_OFFSETS[p.type];
+    if (offsets) Object.keys(offsets).forEach(name => {
+      const pos = getFallbackPinPos(p.type, name, p.left, p.top);
+      if (pos) { const r = rotatePoint(pos.cx, pos.cy, cx, cy, p.rotate || 0); map[`${p.id}:${name}`.toLowerCase()] = { cx: r.x, cy: r.y }; }
+    });
+    const wrapEl = withDots ? canvas.querySelector(`[data-part-id="${p.id.toLowerCase()}"]`) : null;
+    (pinData[p.id] || []).forEach(pin => {
+      map[`${p.id}:${pin.name}`.toLowerCase()] = { cx: p.left + pin.x, cy: p.top + pin.y };
+      if (withDots) {
+        const d = document.createElement('div');
+        d.className = 'pin-dot';
+        d.style.left = pin.x + 'px'; d.style.top = pin.y + 'px';
+        if (wrapEl) wrapEl.appendChild(d);
+      }
+    });
+  });
+  return map;
+}
+
 // ─── Render a circuit ─────────────────────────────────────────────────────────
 async function renderCircuit(idx) {
   const token = ++renderToken;
@@ -12780,7 +12899,9 @@ async function renderCircuit(idx) {
   selectedPartIdDemo = null;
   wireColorOverrides.clear();
   partColorOverrides.clear();
+  pinNamesWanted.clear();
   closePicker();
+  currentCircuitIdx = idx;
   const def = CIRCUITS[idx];
   document.querySelectorAll('#switcher button').forEach(b => b.classList.toggle('active', Number(b.dataset.i) === idx));
   loadingEl.style.display = 'flex';
@@ -12812,8 +12933,7 @@ async function renderCircuit(idx) {
       selectedWireKeyDemo = null;
       syncSelectionClasses();
       refreshWireVisibility();
-      if (COLORABLE_PART_TYPES.has(p.type)) openPickerPart(p.id, p.id + ' color', e.clientX, e.clientY);
-      else closePicker();
+      openPickerPart(p.id, p.id, e.clientX, e.clientY);
     });
     wrap.style.left = p.left + 'px'; wrap.style.top = p.top + 'px';
     if (p.rotate) wrap.style.transform = `rotate(${p.rotate}deg)`;
@@ -12853,25 +12973,7 @@ async function renderCircuit(idx) {
   if (token !== renderToken) return;
 
   // pin dots + position map (fallbacks first, live pinInfo overrides)
-  const partMap = {};
-  parsed.parts.forEach(p => {
-    const s = getPartSize(p.type);
-    const cx = p.left + s.w / 2, cy = p.top + s.h / 2;
-    partMap[p.id.toLowerCase()] = { cx, cy };
-    const offsets = KNOWN_PIN_OFFSETS[p.type];
-    if (offsets) Object.keys(offsets).forEach(name => {
-      const pos = getFallbackPinPos(p.type, name, p.left, p.top);
-      if (pos) { const r = rotatePoint(pos.cx, pos.cy, cx, cy, p.rotate || 0); partMap[`${p.id}:${name}`.toLowerCase()] = { cx: r.x, cy: r.y }; }
-    });
-    const wrapEl = canvas.querySelector(`[data-part-id="${p.id.toLowerCase()}"]`);
-    (pins[p.id] || []).forEach(pin => {
-      partMap[`${p.id}:${pin.name}`.toLowerCase()] = { cx: p.left + pin.x, cy: p.top + pin.y };
-      const d = document.createElement('div');
-      d.className = 'pin-dot';
-      d.style.left = pin.x + 'px'; d.style.top = pin.y + 'px';
-      if (wrapEl) wrapEl.appendChild(d);
-    });
-  });
+  const partMap = computePartMap(parsed.parts, pins, true);
 
   current = { parsed, partMap, byId: Object.fromEntries(parsed.parts.map(p => [p.id.toLowerCase(), p])), bounds, pins };
   buildWireLayer();
@@ -12916,6 +13018,7 @@ window.addEventListener('mousemove', e => {
         wireRaf = null;
         if (current) {
           current.bounds = computeBounds(current.parsed.parts);
+          current.partMap = computePartMap(current.parsed.parts, current.pins, false);
           canvas.style.width = current.bounds.width + 'px';
           canvas.style.height = current.bounds.height + 'px';
           buildWireLayer();

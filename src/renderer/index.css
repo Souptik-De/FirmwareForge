@@ -1857,24 +1857,88 @@ input, textarea, select { font-family: var(--font-ui); }
 
 .sim-color-picker {
   position: fixed;
+  left: 16px;
+  bottom: 16px;
   z-index: 61;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-  padding: 10px 12px;
-  width: 232px;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  padding: 12px 14px 10px;
+  width: 236px;
 }
 
-.sim-color-picker-title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
+.sim-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sim-panel-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
   font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.sim-panel-close {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.sim-panel-close:hover { color: var(--text-primary); }
+
+.sim-panel-section { margin-top: 6px; }
+
+.sim-panel-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.sim-panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 7px 9px;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+.sim-panel-row:hover { border-color: var(--accent-color, var(--accent)); }
+.sim-panel-row.active {
+  border-color: #44ff88;
+  background: rgba(68, 255, 136, 0.09);
+}
+.sim-panel-value {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.sim-panel-row.active .sim-panel-value { color: #44ff88; }
+
+.sim-panel-foot {
+  margin-top: 9px;
+  font-size: 10px;
+  color: var(--text-muted);
 }
 
 .sim-color-swatches {
