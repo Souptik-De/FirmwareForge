@@ -1,314 +1,15 @@
 import React, { useRef, useMemo, useState, useEffect, useCallback } from 'react';
 import { useApp } from '../AppContext';
+import {
+  TYPE_TO_TAG, getPartSize, getPartLabel, getFallbackPinPos, KNOWN_PIN_OFFSETS,
+  rotatePoint, parseCircuit, extractCircuitJson, computeBounds, fitTransform,
+  routeWireAvoiding, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
+  markWireCongestion, wireOverrideKey, WIRE_COLOR_CHOICES, COLORABLE_PART_TYPES, clampLabelBox,
+} from '../circuit';
+import type { CircuitPart, CircuitConnection } from '../circuit';
 
 // Import wokwi-elements — this registers all custom elements globally
 import '@wokwi/elements';
-
-interface Part {
-  id: string;
-  type: string;
-  top?: number;
-  left?: number;
-  rotate?: number;
-  attrs?: Record<string, string>;
-}
-
-type Connection = any; // Can be [string, string, string, unknown[]] or { from, to, color } object
-
-// Normalize a connection entry to { from, to, color } regardless of format
-function normalizeConnection(conn: any): { from: string; to: string; color: string } | null {
-  if (!conn) return null;
-
-  // Array format: ["partA:pin", "partB:pin", "color", []]
-  if (Array.isArray(conn)) {
-    if (conn.length >= 2) {
-      return { from: String(conn[0]), to: String(conn[1]), color: String(conn[2] || '') };
-    }
-    return null;
-  }
-
-  // Object format: { from: "...", to: "...", color: "..." }
-  if (typeof conn === 'object') {
-    const from = conn.from || conn.source || conn.a || conn.start || '';
-    const to = conn.to || conn.target || conn.b || conn.end || '';
-    const color = conn.color || conn.colour || '';
-    if (from && to) return { from: String(from), to: String(to), color: String(color) };
-  }
-
-  return null;
-}
-
-// ─── Map wokwi part types to their custom element tag names ──────────────────
-const TYPE_TO_TAG: Record<string, string> = {
-  'wokwi-arduino-uno': 'wokwi-arduino-uno',
-  'wokwi-arduino-mega': 'wokwi-arduino-mega',
-  'wokwi-arduino-nano': 'wokwi-arduino-nano',
-  'wokwi-esp32-devkit-v1': 'wokwi-esp32-devkit-v1',
-  'wokwi-led': 'wokwi-led',
-  'wokwi-rgb-led': 'wokwi-rgb-led',
-  'wokwi-neopixel': 'wokwi-neopixel',
-  'wokwi-resistor': 'wokwi-resistor',
-  'wokwi-pushbutton': 'wokwi-pushbutton',
-  'wokwi-buzzer': 'wokwi-buzzer',
-  'wokwi-servo': 'wokwi-servo',
-  'wokwi-lcd1602': 'wokwi-lcd1602',
-  'wokwi-lcd2004': 'wokwi-lcd2004',
-  'wokwi-7segment': 'wokwi-7segment',
-  'wokwi-dht22': 'wokwi-dht22',
-  'wokwi-hc-sr04': 'wokwi-hc-sr04',
-  'wokwi-potentiometer': 'wokwi-potentiometer',
-  'wokwi-ir-receiver': 'wokwi-ir-receiver',
-  'wokwi-ir-remote': 'wokwi-ir-remote',
-  'wokwi-led-bar-graph': 'wokwi-led-bar-graph',
-  'wokwi-dip-switch-8': 'wokwi-dip-switch-8',
-  'wokwi-membrane-keypad': 'wokwi-membrane-keypad',
-  'wokwi-ds1307': 'wokwi-ds1307',
-  'wokwi-stepper-motor': 'wokwi-biaxial-stepper',
-  'wokwi-pir-motion-sensor': 'wokwi-pir-motion-sensor',
-  'wokwi-photoresistor': 'wokwi-photoresistor-sensor',
-  'wokwi-slide-potentiometer': 'wokwi-slide-potentiometer',
-  'wokwi-rotary-dialer': 'wokwi-rotary-dialer',
-  'wokwi-neopixel-matrix': 'wokwi-neopixel-matrix',
-  'wokwi-led-ring': 'wokwi-led-ring',
-};
-
-// Rough bounding box estimates for layout
-const PART_SIZE: Record<string, { w: number; h: number }> = {
-  'wokwi-arduino-uno': { w: 280, h: 200 },
-  'wokwi-arduino-mega': { w: 340, h: 200 },
-  'wokwi-arduino-nano': { w: 200, h: 100 },
-  'wokwi-esp32-devkit-v1': { w: 200, h: 130 },
-  'wokwi-led': { w: 40, h: 60 },
-  'wokwi-rgb-led': { w: 50, h: 60 },
-  'wokwi-resistor': { w: 100, h: 30 },
-  'wokwi-pushbutton': { w: 60, h: 60 },
-  'wokwi-buzzer': { w: 60, h: 60 },
-  'wokwi-servo': { w: 120, h: 60 },
-  'wokwi-lcd1602': { w: 300, h: 120 },
-  'wokwi-lcd2004': { w: 340, h: 140 },
-  'wokwi-dht22': { w: 60, h: 80 },
-  'wokwi-hc-sr04': { w: 140, h: 80 },
-  'wokwi-potentiometer': { w: 80, h: 80 },
-  'wokwi-7segment': { w: 80, h: 100 },
-  'wokwi-neopixel': { w: 40, h: 40 },
-};
-
-const DEFAULT_SIZE = { w: 100, h: 60 };
-
-function getPartSize(type: string) {
-  return PART_SIZE[type] || DEFAULT_SIZE;
-}
-
-// Approximate pin offsets for known component types (fraction of width/height from top-left)
-// Used as fallback when pinInfo is not available from the Wokwi element
-const KNOWN_PIN_OFFSETS: Record<string, Record<string, { xFrac: number; yFrac: number }>> = {
-  'wokwi-esp32-devkit-v1': {
-    // Left side pins (top to bottom)
-    '3V3': { xFrac: 0, yFrac: 0.15 },
-    'EN': { xFrac: 0, yFrac: 0.22 },
-    'VP': { xFrac: 0, yFrac: 0.29 },
-    'VN': { xFrac: 0, yFrac: 0.36 },
-    'D34': { xFrac: 0, yFrac: 0.43 },
-    '34': { xFrac: 0, yFrac: 0.43 },
-    'D35': { xFrac: 0, yFrac: 0.50 },
-    '35': { xFrac: 0, yFrac: 0.50 },
-    'D32': { xFrac: 0, yFrac: 0.57 },
-    '32': { xFrac: 0, yFrac: 0.57 },
-    'D33': { xFrac: 0, yFrac: 0.64 },
-    '33': { xFrac: 0, yFrac: 0.64 },
-    'D25': { xFrac: 0, yFrac: 0.71 },
-    '25': { xFrac: 0, yFrac: 0.71 },
-    'D26': { xFrac: 0, yFrac: 0.78 },
-    '26': { xFrac: 0, yFrac: 0.78 },
-    'D27': { xFrac: 0, yFrac: 0.85 },
-    '27': { xFrac: 0, yFrac: 0.85 },
-    'D14': { xFrac: 0, yFrac: 0.92 },
-    '14': { xFrac: 0, yFrac: 0.92 },
-    'D12': { xFrac: 0, yFrac: 0.99 },
-    '12': { xFrac: 0, yFrac: 0.99 },
-    // Right side pins (top to bottom)
-    'VIN': { xFrac: 1, yFrac: 0.15 },
-    'GND': { xFrac: 1, yFrac: 0.22 },
-    'GND.1': { xFrac: 1, yFrac: 0.85 },
-    'GND.2': { xFrac: 0, yFrac: 0.99 },
-    'D13': { xFrac: 1, yFrac: 0.29 },
-    '13': { xFrac: 1, yFrac: 0.29 },
-    'D2': { xFrac: 1, yFrac: 0.36 },
-    '2': { xFrac: 1, yFrac: 0.36 },
-    'D4': { xFrac: 1, yFrac: 0.43 },
-    '4': { xFrac: 1, yFrac: 0.43 },
-    'RX2': { xFrac: 1, yFrac: 0.50 },
-    '16': { xFrac: 1, yFrac: 0.50 },
-    'TX2': { xFrac: 1, yFrac: 0.57 },
-    '17': { xFrac: 1, yFrac: 0.57 },
-    'D5': { xFrac: 1, yFrac: 0.64 },
-    '5': { xFrac: 1, yFrac: 0.64 },
-    'D18': { xFrac: 1, yFrac: 0.71 },
-    '18': { xFrac: 1, yFrac: 0.71 },
-    'D19': { xFrac: 1, yFrac: 0.78 },
-    '19': { xFrac: 1, yFrac: 0.78 },
-    'D21': { xFrac: 1, yFrac: 0.85 },
-    '21': { xFrac: 1, yFrac: 0.85 },
-    'RX0': { xFrac: 1, yFrac: 0.92 },
-    '3': { xFrac: 1, yFrac: 0.92 },
-    'TX0': { xFrac: 1, yFrac: 0.99 },
-    '1': { xFrac: 1, yFrac: 0.99 },
-    'D22': { xFrac: 1, yFrac: 0.43 },
-    '22': { xFrac: 1, yFrac: 0.43 },
-    'D23': { xFrac: 1, yFrac: 0.50 },
-    '23': { xFrac: 1, yFrac: 0.50 },
-    '5V': { xFrac: 1, yFrac: 0.08 },
-    'USB_5V': { xFrac: 1, yFrac: 0.08 },
-    '3.3V': { xFrac: 0, yFrac: 0.15 },
-    'D15': { xFrac: 0, yFrac: 0.36 },
-    '15': { xFrac: 0, yFrac: 0.36 },
-    'GPIO26': { xFrac: 0, yFrac: 0.78 },
-    'GPIO27': { xFrac: 0, yFrac: 0.85 },
-    'GPIO25': { xFrac: 0, yFrac: 0.71 },
-    'GPIO32': { xFrac: 0, yFrac: 0.57 },
-    'GPIO33': { xFrac: 0, yFrac: 0.64 },
-    'GPIO34': { xFrac: 0, yFrac: 0.43 },
-    'GPIO35': { xFrac: 0, yFrac: 0.50 },
-    'GPIO14': { xFrac: 0, yFrac: 0.92 },
-    'GPIO12': { xFrac: 0, yFrac: 0.99 },
-    'GPIO13': { xFrac: 1, yFrac: 0.29 },
-    'GPIO2': { xFrac: 1, yFrac: 0.36 },
-    'GPIO4': { xFrac: 1, yFrac: 0.43 },
-    'GPIO5': { xFrac: 1, yFrac: 0.64 },
-    'GPIO18': { xFrac: 1, yFrac: 0.71 },
-    'GPIO19': { xFrac: 1, yFrac: 0.78 },
-    'GPIO21': { xFrac: 1, yFrac: 0.85 },
-    'GPIO22': { xFrac: 1, yFrac: 0.43 },
-    'GPIO23': { xFrac: 1, yFrac: 0.50 },
-  },
-  'wokwi-hc-sr04': {
-    'VCC': { xFrac: 0.25, yFrac: 1 },
-    'TRIG': { xFrac: 0.40, yFrac: 1 },
-    'ECHO': { xFrac: 0.55, yFrac: 1 },
-    'GND': { xFrac: 0.70, yFrac: 1 },
-  },
-  'wokwi-led': {
-    'A': { xFrac: 0.35, yFrac: 1 },
-    'C': { xFrac: 0.65, yFrac: 1 },
-  },
-  'wokwi-resistor': {
-    '1': { xFrac: 0, yFrac: 0.5 },
-    '2': { xFrac: 1, yFrac: 0.5 },
-  },
-  'wokwi-pushbutton': {
-    '1.l': { xFrac: 0, yFrac: 0.3 },
-    '2.l': { xFrac: 0, yFrac: 0.7 },
-    '1.r': { xFrac: 1, yFrac: 0.3 },
-    '2.r': { xFrac: 1, yFrac: 0.7 },
-  },
-  'wokwi-dht22': {
-    'VCC': { xFrac: 0.25, yFrac: 1 },
-    'SDA': { xFrac: 0.50, yFrac: 1 },
-    'NC': { xFrac: 0.50, yFrac: 1 },
-    'GND': { xFrac: 0.75, yFrac: 1 },
-  },
-  'wokwi-servo': {
-    'PWM': { xFrac: 0.3, yFrac: 1 },
-    'V+': { xFrac: 0.5, yFrac: 1 },
-    'GND': { xFrac: 0.7, yFrac: 1 },
-  },
-  'wokwi-buzzer': {
-    '1': { xFrac: 0.35, yFrac: 1 },
-    '2': { xFrac: 0.65, yFrac: 1 },
-  },
-  'wokwi-potentiometer': {
-    'GND': { xFrac: 0.2, yFrac: 1 },
-    'SIG': { xFrac: 0.5, yFrac: 1 },
-    'VCC': { xFrac: 0.8, yFrac: 1 },
-  },
-  'wokwi-lcd1602': {
-    'VSS': { xFrac: 0.05, yFrac: 1 },
-    'VDD': { xFrac: 0.10, yFrac: 1 },
-    'V0': { xFrac: 0.15, yFrac: 1 },
-    'RS': { xFrac: 0.20, yFrac: 1 },
-    'RW': { xFrac: 0.25, yFrac: 1 },
-    'E': { xFrac: 0.30, yFrac: 1 },
-    'D4': { xFrac: 0.50, yFrac: 1 },
-    'D5': { xFrac: 0.55, yFrac: 1 },
-    'D6': { xFrac: 0.60, yFrac: 1 },
-    'D7': { xFrac: 0.65, yFrac: 1 },
-    'A': { xFrac: 0.85, yFrac: 1 },
-    'K': { xFrac: 0.90, yFrac: 1 },
-    'GND': { xFrac: 0.05, yFrac: 1 },
-    'VCC': { xFrac: 0.10, yFrac: 1 },
-    'SDA': { xFrac: 0.20, yFrac: 1 },
-    'SCL': { xFrac: 0.25, yFrac: 1 },
-  },
-};
-
-// Get fallback pin position based on known offsets
-function getFallbackPinPos(partType: string, pinName: string, partLeft: number, partTop: number): { cx: number; cy: number } | null {
-  const offsets = KNOWN_PIN_OFFSETS[partType];
-  if (!offsets) return null;
-
-  // Try exact match first
-  let offset = offsets[pinName];
-
-  // Try case-insensitive
-  if (!offset) {
-    const key = Object.keys(offsets).find(k => k.toLowerCase() === pinName.toLowerCase());
-    if (key) offset = offsets[key];
-  }
-
-  // Try without trailing numbers (e.g., GND.1 -> GND)
-  if (!offset && pinName.includes('.')) {
-    const base = pinName.split('.')[0];
-    offset = offsets[base];
-  }
-
-  // Try adding 'D' prefix for bare numbers (e.g., '26' -> 'D26')
-  if (!offset && /^\d+$/.test(pinName)) {
-    offset = offsets['D' + pinName] || offsets['GPIO' + pinName];
-  }
-
-  // Try removing 'D' or 'GPIO' prefix
-  if (!offset && pinName.startsWith('D')) {
-    offset = offsets[pinName.slice(1)];
-  }
-  if (!offset && pinName.startsWith('GPIO')) {
-    offset = offsets[pinName.slice(4)] || offsets['D' + pinName.slice(4)];
-  }
-
-  if (!offset) return null;
-
-  const size = getPartSize(partType);
-  return {
-    cx: partLeft + offset.xFrac * size.w,
-    cy: partTop + offset.yFrac * size.h,
-  };
-}
-
-function getPartLabel(type: string): string {
-  return type.replace('wokwi-', '').replace(/-/g, ' ');
-}
-
-/** Auto-layout parts if all have zero coords or to force separation */
-function computeLayout(parts: Part[]): Part[] {
-  // Always auto-layout to ensure "virtual box" separation and prevent overlap.
-  // We'll give each part a chunky box.
-  const cols = 3;
-  const colWidth = 350;
-  const rowHeight = 250;
-
-  return parts.map((p, i) => {
-    const size = getPartSize(p.type);
-
-    // Calculate cell center
-    const bx = (i % cols) * colWidth + colWidth / 2;
-    const by = Math.floor(i / cols) * rowHeight + rowHeight / 2;
-
-    return {
-      ...p,
-      left: bx - size.w / 2,
-      top: by - size.h / 2,
-    };
-  });
-}
 
 interface ElementPin {
   name: string;
@@ -317,15 +18,36 @@ interface ElementPin {
   signals?: string[];
 }
 
-function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId: string, pins: ElementPin[]) => void }) {
+// Remember (per file) which code hash each diagram was generated for, and
+// which code versions we already auto-generated for. Module-level so the
+// memory survives switching between code/simulation views — previously
+// every visit to the simulation view fired a fresh AI request, and stale
+// diagrams were indistinguishable from up-to-date ones.
+const attemptedGenerations = new Set<string>();
+const circuitCodeHashes = new Map<string, string>();
+
+// ─── Wokwi part (custom element host) ─────────────────────────────────────────
+const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover, isSelected, colorOverride, onPartMouseDown, onPartClick }: {
+  part: CircuitPart;
+  onPinsLoaded?: (partId: string, partType: string, pins: ElementPin[]) => void;
+  onHover?: (partId: string | null) => void;
+  isSelected?: boolean;
+  colorOverride?: string;
+  onPartMouseDown?: (e: React.MouseEvent, part: CircuitPart) => void;
+  onPartClick?: (part: CircuitPart, e: React.MouseEvent) => void;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [localPins, setLocalPins] = useState<ElementPin[]>([]);
+  // Depend on the serialized attrs, not object identity: parents rebuild
+  // part objects freely, and this effect recreates the DOM element.
+  const attrsKey = JSON.stringify(part.attrs || {});
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+    let cancelled = false;
 
-    // Clear previous content
-    containerRef.current.innerHTML = '';
+    container.innerHTML = '';
 
     const tagName = TYPE_TO_TAG[part.type];
     if (!tagName) {
@@ -333,42 +55,53 @@ function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId:
       const fallback = document.createElement('div');
       fallback.className = 'wokwi-fallback-part';
       fallback.textContent = getPartLabel(part.type);
-      containerRef.current.appendChild(fallback);
+      container.appendChild(fallback);
+      setLocalPins([]);
       return;
     }
 
     const el = document.createElement(tagName) as any;
-
-    // Apply attributes from the circuit JSON
-    if (part.attrs) {
-      Object.entries(part.attrs).forEach(([key, val]) => {
-        el.setAttribute(key, val);
+    try {
+      Object.entries(JSON.parse(attrsKey)).forEach(([key, val]) => {
+        el.setAttribute(key, String(val));
       });
+    } catch { /* attrs already validated as an object upstream */ }
+    if (colorOverride && COLORABLE_PART_TYPES.has(part.type)) {
+      el.setAttribute('color', colorOverride);
     }
+    container.appendChild(el);
 
-    containerRef.current.appendChild(el);
-
-    // After appending, try to load pin logic
-    Promise.resolve().then(async () => {
-      // Give the lit element time to initialize
-      if (el.updateComplete) await el.updateComplete;
-
-      setTimeout(() => {
-        if (el.pinInfo) {
+    // Poll for pinInfo instead of a single 50ms shot: elements that are not
+    // upgraded yet simply have no pinInfo, and a missed read previously
+    // left every wire for that part attached to its center forever.
+    (async () => {
+      try { if (el.updateComplete) await el.updateComplete; } catch { /* noop */ }
+      for (let attempt = 0; attempt < 25 && !cancelled; attempt++) {
+        if (el.pinInfo && el.pinInfo.length) {
           setLocalPins(el.pinInfo);
-          if (onPinsLoaded) onPinsLoaded(part.id, el.pinInfo);
+          if (onPinsLoaded) onPinsLoaded(part.id, part.type, el.pinInfo);
+          break;
         }
-      }, 50);
-    });
+        await new Promise(r => setTimeout(r, 40));
+      }
+    })();
 
-  }, [part.type, part.id, part.attrs, onPinsLoaded]);
+    return () => {
+      cancelled = true;
+      container.innerHTML = '';
+    };
+  }, [part.type, part.id, attrsKey, onPinsLoaded, colorOverride]);
 
   const x = part.left || 0;
   const y = part.top || 0;
 
   return (
     <div
-      className="wokwi-part-container"
+      className={`wokwi-part-container${isSelected ? ' selected' : ''}`}
+      onMouseEnter={() => onHover?.(part.id.toLowerCase())}
+      onMouseLeave={() => onHover?.(null)}
+      onMouseDown={e => onPartMouseDown?.(e, part)}
+      onClick={e => onPartClick?.(part, e)}
       style={{
         position: 'absolute',
         left: x,
@@ -404,199 +137,161 @@ function WokwiPart({ part, onPinsLoaded }: { part: Part, onPinsLoaded?: (partId:
       ))}
     </div>
   );
-}
-
-// ─── Default bright wire colors by index ────────────────────────────────────
-const WIRE_COLORS = ['#00e676', '#ff5252', '#40c4ff', '#ffab40', '#e040fb', '#69f0ae', '#ff6e40', '#7c4dff'];
+});
 
 // ─── Wire renderer (SVG overlay) ─────────────────────────────────────────────
-function WireOverlay({ connections, parts, partMap }: {
-  connections: Connection[];
-  parts: Part[];
+const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom, hoveredPartId, wireColors, selectedWireKey, onWireClick }: {
+  connections: CircuitConnection[];
+  parts: CircuitPart[];
   partMap: Record<string, { cx: number; cy: number }>;
+  width: number;
+  height: number;
+  zoom: number;
+  hoveredPartId: string | null;
+  wireColors: Record<string, string>;
+  selectedWireKey: string | null;
+  onWireClick?: (key: string, label: string, x: number, y: number) => void;
 }) {
-  // Build a lookup from part ID → part type for position resolution
   const partById = useMemo(() => {
-    const map: Record<string, Part> = {};
-    parts.forEach(p => { map[p.id] = p; });
+    const map: Record<string, CircuitPart> = {};
+    parts.forEach(p => { map[p.id.toLowerCase()] = p; });
     return map;
   }, [parts]);
 
-  // findPin: given a ref like "esp:TRIG" or "ultrasonic:GND", resolve to coordinates
+  const lowerMap = useMemo(() => {
+    const map: Record<string, { cx: number; cy: number }> = {};
+    Object.keys(partMap).forEach(k => { map[k.toLowerCase()] = partMap[k]; });
+    return map;
+  }, [partMap]);
+
   const findPin = useCallback((ref: string): { cx: number; cy: number } | undefined => {
     if (!ref || typeof ref !== 'string') return undefined;
+    const lower = ref.toLowerCase();
+    if (lowerMap[lower]) return lowerMap[lower];
 
-    // Direct match in partMap
-    if (partMap[ref]) return partMap[ref];
-
-    // Fuzzy: esp:GND matches esp:GND.1
-    const fuzzyKey = Object.keys(partMap).find(k =>
-      k.startsWith(ref + '.') || k.toLowerCase() === ref.toLowerCase()
-    );
-    if (fuzzyKey) return partMap[fuzzyKey];
-
-    // Extract part ID from ref
     const colonIdx = ref.indexOf(':');
     const partId = colonIdx >= 0 ? ref.slice(0, colonIdx) : ref;
     const pinName = colonIdx >= 0 ? ref.slice(colonIdx + 1) : '';
+    const partKey = partId.toLowerCase();
 
-    // If we have a pin name, try to find it with the part ID
     if (pinName) {
-      const pinKey = `${partId}:${pinName}`;
-      if (partMap[pinKey]) return partMap[pinKey];
-
-      // Case-insensitive pin match
-      const insensKey = Object.keys(partMap).find(k =>
-        k.toLowerCase() === pinKey.toLowerCase()
-      );
-      if (insensKey) return partMap[insensKey];
-    }
-
-    // Fallback to component center
-    if (partMap[partId]) return partMap[partId];
-
-    // Case-insensitive component match
-    const compKey = Object.keys(partMap).find(k =>
-      !k.includes(':') && k.toLowerCase() === partId.toLowerCase()
-    );
-    if (compKey) return partMap[compKey];
-
-    // Try to get a position from the Part directly using known offsets
-    const part = partById[partId] || Object.values(partById).find(p => p.id.toLowerCase() === partId.toLowerCase());
-    if (part) {
-      const pos = pinName ? getFallbackPinPos(part.type, pinName, part.left || 0, part.top || 0) : null;
-      if (pos) return pos;
-
-      // Ultimate fallback: return part center from part data
-      const size = getPartSize(part.type);
-      return {
-        cx: (part.left || 0) + size.w / 2,
-        cy: (part.top || 0) + size.h / 2,
-      };
-    }
-
-    return undefined;
-  }, [partMap, partById]);
-
-  // Debug: log on every render
-  useEffect(() => {
-    console.log('[WireOverlay] connections:', JSON.stringify(connections));
-    console.log('[WireOverlay] partMap keys:', Object.keys(partMap));
-    console.log('[WireOverlay] parts:', parts.map(p => `${p.id}(${p.type})`));
-
-    connections.forEach((conn: any, i: number) => {
-      const normalized = normalizeConnection(conn);
-      if (!normalized) {
-        console.warn(`[Wire ${i}] Could not normalize connection:`, conn);
-        return;
+      // "esp:GND" → "esp:GND.1", "esp:GND.2" → "esp:GND", pins like "D5" ↔ "5"
+      const candidates = [
+        `${partKey}:${pinName}`,
+        `${partKey}:${pinName}.1`,
+        `${partKey}:${pinName}.2`,
+        `${partKey}:${pinName.split('.')[0]}`,
+        `${partKey}:${pinName.replace(/^\D+/, '')}`,
+        `${partKey}:D${pinName}`,
+      ];
+      for (const cand of candidates) {
+        const hit = lowerMap[cand.toLowerCase()];
+        if (hit) return hit;
       }
-      const a = findPin(normalized.from);
-      const b = findPin(normalized.to);
-      console.log(`[Wire ${i}] "${normalized.from}" → "${normalized.to}" (color: ${normalized.color}) | resolved: A=${a ? `(${a.cx.toFixed(0)},${a.cy.toFixed(0)})` : 'MISS'} B=${b ? `(${b.cx.toFixed(0)},${b.cy.toFixed(0)})` : 'MISS'}`);
-    });
-  }, [connections, partMap, parts, findPin]);
+      // Any numbered variant of the same pin ("GND" → "GND.3")
+      const fuzzyKey = Object.keys(lowerMap).find(k => k.startsWith(`${partKey}:${pinName.toLowerCase()}.`));
+      if (fuzzyKey) return lowerMap[fuzzyKey];
+    }
 
-  const wireElements = connections.map((conn: any, i: number) => {
-    const normalized = normalizeConnection(conn);
-    if (!normalized) return null;
+    // Fall back to the component center
+    if (lowerMap[partKey]) return lowerMap[partKey];
+    const part = partById[partKey];
+    if (part) {
+      const size = getPartSize(part.type);
+      return { cx: (part.left || 0) + size.w / 2, cy: (part.top || 0) + size.h / 2 };
+    }
+    return undefined;
+  }, [lowerMap, partById]);
 
-    const { from, to, color } = normalized;
+  // Stagger counts per endpoint pin so parallel wires fan out near the
+  // parts (routeWire caps the effect) instead of every wire detouring
+  // further than the previous one based on its global index.
+  const pinUseCounts = new Map<string, number>();
+
+  // Label size grows slightly as the user zooms out so text stays legible
+  // at fit-to-view scales instead of shrinking to ~5px on screen.
+  // Wire labels stay ~10.5px on screen when zoomed out to fit the diagram
+  const fontSize = Math.min(22, Math.max(9, 10.5 / Math.max(zoom, 0.2)));
+
+  const wires: Array<{
+    path: string;
+    a: { cx: number; cy: number };
+    b: { cx: number; cy: number };
+    color: string;
+    text: string;
+    label: { x: number; y: number };
+    labelW: number;
+    labelH: number;
+    fromPart: string;
+    toPart: string;
+    key: string;
+  }> = [];
+  // Shared across wires so later wires steer into free lanes (no overlaps)
+  const congestion = new Map<string, number>();
+
+  // Wokwi-style routing: wires bend around component boxes, never over them
+  const obstacles = parts.map(p => ({ x: p.left || 0, y: p.top || 0, ...getPartSize(p.type) }));
+  const [hoveredWire, setHoveredWire] = useState<number | null>(null);
+
+  connections.forEach((conn, i) => {
+    const { from, to, color } = conn;
     const a = findPin(from);
     const b = findPin(to);
+    if (!a || !b) return;
 
-    if (!a || !b) return null;
+    const fromKey = from.toLowerCase();
+    const toKey = to.toLowerCase();
+    const stagger = Math.max(pinUseCounts.get(fromKey) || 0, pinUseCounts.get(toKey) || 0);
+    pinUseCounts.set(fromKey, (pinUseCounts.get(fromKey) || 0) + 1);
+    pinUseCounts.set(toKey, (pinUseCounts.get(toKey) || 0) + 1);
 
-    // Determine wire color based on connection type
-    let wireColor = color || WIRE_COLORS[i % WIRE_COLORS.length];
-    if (wireColor === 'black') wireColor = '#aaa'; // lighter gray on dark bg
-    if (wireColor === 'white') wireColor = '#eee';
-    if (wireColor === 'red') wireColor = '#ff4444';
-    if (wireColor === 'green') wireColor = '#44ff88';
-    if (wireColor === 'blue') wireColor = '#44aaff';
+    const partA = partById[from.split(':')[0].toLowerCase()];
+    const partB = partById[to.split(':')[0].toLowerCase()];
+    const centerOf = (p: CircuitPart | undefined, pin: { cx: number; cy: number }) => {
+      if (!p) return { x: pin.cx, y: pin.cy };
+      const s = getPartSize(p.type);
+      return { x: (p.left || 0) + s.w / 2, y: (p.top || 0) + s.h / 2 };
+    };
 
-    // Extract pin labels for display
-    const fromPin = from.includes(':') ? from.split(':')[1] : from;
-    const toPin = to.includes(':') ? to.split(':')[1] : to;
-    const wireLabel = `${fromPin} → ${toPin}`;
-
-    // Better Manhattan routing: each wire gets unique vertical spacing
-    // to prevent overlapping
-    const totalWires = connections.length;
-    const wireSpacing = 20;
-    const baseOffset = 40 + i * wireSpacing;
-
-    let pathData = '';
-    const midX = (a.cx + b.cx) / 2;
-
-    if (Math.abs(a.cy - b.cy) < 10) {
-      // Nearly same height — simple horizontal with slight dip
-      const dipY = Math.max(a.cy, b.cy) + baseOffset;
-      pathData = `M ${a.cx} ${a.cy} L ${a.cx} ${dipY} L ${b.cx} ${dipY} L ${b.cx} ${b.cy}`;
-    } else if (a.cx === b.cx) {
-      // Same X — simple vertical
-      pathData = `M ${a.cx} ${a.cy} L ${b.cx} ${b.cy}`;
-    } else {
-      // General case: L-shaped routing
-      // Alternate routing direction based on wire index to spread them out
-      if (i % 2 === 0) {
-        // Route: go down from A, then horizontal, then to B
-        const midY = Math.max(a.cy, b.cy) + baseOffset;
-        pathData = `M ${a.cx} ${a.cy} L ${a.cx} ${midY} L ${b.cx} ${midY} L ${b.cx} ${b.cy}`;
-      } else {
-        // Route: go horizontal from A, then vertical to B
-        const midY = Math.min(a.cy, b.cy) - baseOffset;
-        pathData = `M ${a.cx} ${a.cy} L ${a.cx} ${midY} L ${b.cx} ${midY} L ${b.cx} ${b.cy}`;
-      }
-    }
-
-    // Calculate label position at midpoint of path
-    const labelX = midX;
-    const labelY = Math.abs(a.cy - b.cy) < 10
-      ? Math.max(a.cy, b.cy) + baseOffset - 6
-      : (i % 2 === 0
-        ? Math.max(a.cy, b.cy) + baseOffset - 6
-        : Math.min(a.cy, b.cy) - baseOffset - 6);
-
-    return (
-      <g key={`wire-${i}`}>
-        {/* Wire shadow for depth */}
-        <path
-          d={pathData}
-          stroke="rgba(0,0,0,0.4)"
-          strokeWidth={5}
-          fill="none"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        {/* Main wire */}
-        <path
-          d={pathData}
-          stroke={wireColor}
-          strokeWidth={2.5}
-          fill="none"
-          strokeOpacity={0.95}
-          strokeLinejoin="round"
-          strokeLinecap="round"
-        />
-        {/* Endpoint dots */}
-        <circle cx={a.cx} cy={a.cy} r={4} fill={wireColor} stroke="#000" strokeWidth={1} opacity={0.9} />
-        <circle cx={b.cx} cy={b.cy} r={4} fill={wireColor} stroke="#000" strokeWidth={1} opacity={0.9} />
-        {/* Wire label on the horizontal segment */}
-        <text
-          x={labelX}
-          y={labelY}
-          textAnchor="middle"
-          fill={wireColor}
-          fontSize={9}
-          fontFamily="monospace"
-          fontWeight="bold"
-          style={{ textShadow: '0 0 4px rgba(0,0,0,0.8), 0 1px 2px rgba(0,0,0,0.9)' } as React.CSSProperties}
-        >
-          {wireLabel}
-        </text>
-      </g>
+    const text = `${from} → ${to}`;
+    const est = estimateLabelSize(text, fontSize);
+    const { path, label, points } = routeWireAvoiding(
+      { x: a.cx, y: a.cy },
+      { x: b.cx, y: b.cy },
+      centerOf(partA, a),
+      centerOf(partB, b),
+      obstacles,
+      stagger,
+      est.w,
+      fontSize,
+      congestion,
     );
+    markWireCongestion(points, congestion);
+    const key = wireOverrideKey(from, to);
+    wires.push({
+      path, a, b,
+      color: wireColors[key] || resolveWireColor(color, i),
+      text, label: clampLabelBox(label, est.w, est.h, width, height), labelW: est.w, labelH: est.h,
+      fromPart: from.split(':')[0].toLowerCase(),
+      toPart: to.split(':')[0].toLowerCase(),
+      key,
+    });
   });
+
+  // Labels stay hidden until relevant: hovering a wire, or hovering a part
+  // shows labels for its connected wires (and dims the rest).
+  const connectedToHoveredPart = (w: (typeof wires)[number]) =>
+    !!hoveredPartId && (w.fromPart === hoveredPartId || w.toPart === hoveredPartId);
+  const shownLabels = wires.map((w, i) => hoveredWire === i || connectedToHoveredPart(w) || selectedWireKey === w.key);
+  const resolvedByIndex = new Map<number, { x: number; y: number }>();
+  const shownIdx = wires.map((_, i) => i).filter(i => shownLabels[i]);
+  if (shownIdx.length > 1) {
+    const resolved = resolveLabelCollisions(shownIdx.map(i => ({ x: wires[i].label.x, y: wires[i].label.y, w: wires[i].labelW, h: wires[i].labelH })));
+    shownIdx.forEach((wi, k) => resolvedByIndex.set(wi,
+      clampLabelBox(resolved[k], wires[wi].labelW, wires[wi].labelH, width, height)));
+  } else if (shownIdx.length === 1) {
+    resolvedByIndex.set(shownIdx[0], wires[shownIdx[0]].label);
+  }
 
   return (
     <svg
@@ -605,165 +300,495 @@ function WireOverlay({ connections, parts, partMap }: {
         pointerEvents: 'none',
         position: 'absolute',
         top: 0, left: 0,
-        width: '3000px',
-        height: '2000px',
+        width: `${width}px`,
+        height: `${height}px`,
         overflow: 'visible',
         zIndex: 5,
       }}
     >
-      {wireElements}
+      {/* Pass 1: wire paths + endpoints + invisible hover hit-area per wire */}
+      {wires.map((w, i) => {
+        const active = hoveredWire === i || connectedToHoveredPart(w) || selectedWireKey === w.key;
+        const dimmed = !!hoveredPartId && !connectedToHoveredPart(w);
+        return (
+          <g key={`wire-${i}`} opacity={dimmed ? 0.3 : 1}>
+            <path d={w.path} stroke="rgba(0,0,0,0.4)" strokeWidth={active ? 7 : 5} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+            <path d={w.path} stroke={w.color} strokeWidth={active ? 4 : 2.5} fill="none" strokeOpacity={0.95} strokeLinejoin="round" strokeLinecap="round" />
+            <circle cx={w.a.cx} cy={w.a.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+            <circle cx={w.b.cx} cy={w.b.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+            <path
+              d={w.path}
+              stroke="transparent"
+              strokeWidth={12}
+              fill="none"
+              style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+              onMouseEnter={() => setHoveredWire(i)}
+              onMouseLeave={() => setHoveredWire(null)}
+              onClick={e => onWireClick?.(w.key, w.text, e.clientX, e.clientY)}
+            />
+          </g>
+        );
+      })}
+      {/* Pass 2: labels for hovered/connected wires only, halo-backed */}
+      {wires.map((w, i) => {
+        if (!shownLabels[i]) return null;
+        const l = resolvedByIndex.get(i) || w.label;
+        return (
+          <g key={`label-${i}`}>
+            <rect
+              x={l.x - w.labelW / 2}
+              y={l.y - w.labelH / 2}
+              width={w.labelW}
+              height={w.labelH}
+              rx={3}
+              fill="#0f1729"
+              fillOpacity={0.88}
+              stroke={w.color}
+              strokeOpacity={0.3}
+            />
+            <text
+              x={l.x}
+              y={l.y}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill={w.color}
+              fontSize={fontSize}
+              fontFamily="monospace"
+              fontWeight="bold"
+            >
+              {w.text}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
-}
+});
+// ─── Pin-name callout overlay (above wires, never clipped/overlapping) ───────
+const PinNameOverlay = React.memo(function PinNameOverlay({ parts, partPins, partCenters, visiblePartIds, bounds, zoom }: {
+  parts: CircuitPart[];
+  partPins: Record<string, { type: string; pins: ElementPin[] }>;
+  partCenters: Record<string, { cx: number; cy: number }>;
+  visiblePartIds: Set<string>;
+  bounds: { width: number; height: number };
+  zoom: number;
+}) {
+  // Pin names must be unmistakable: ~13px on screen at any canvas zoom
+  const fontSize = Math.min(26, Math.max(11, 13 / Math.max(zoom, 0.2)));
+  const labels: Array<{ text: string; pin: { cx: number; cy: number }; x: number; y: number; w: number; h: number }> = [];
+  const lowerCenters = useMemo(() => {
+    const m: Record<string, { cx: number; cy: number }> = {};
+    Object.keys(partCenters).forEach(k => { m[k.toLowerCase()] = partCenters[k]; });
+    return m;
+  }, [partCenters]);
+
+  parts.forEach(p => {
+    if (!visiblePartIds.has(p.id.toLowerCase())) return;
+    const center = lowerCenters[p.id.toLowerCase()];
+    if (!center) return;
+
+    const live = partPins[p.id];
+    const names = live && live.pins.length
+      ? live.pins.map(pin => pin.name)
+      : Object.keys(KNOWN_PIN_OFFSETS[p.type] || {});
+
+    names.forEach(name => {
+      const pin = lowerCenters[`${p.id}:${name}`.toLowerCase()];
+      if (!pin) return;
+      const size = estimateLabelSize(name, fontSize);
+      const dx = pin.cx - center.cx;
+      const dy = pin.cy - center.cy;
+      let x: number;
+      let y: number;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        // left/right edge: sit outside the pin, vertically centered on it
+        const dir = dx >= 0 ? 1 : -1;
+        x = pin.cx + dir * (8 + size.w / 2);
+        y = pin.cy;
+      } else {
+        // top/bottom edge: sit outside the pin, centered on it
+        const dir = dy >= 0 ? 1 : -1;
+        x = pin.cx;
+        y = pin.cy + dir * (8 + size.h / 2);
+      }
+      const clamped = clampLabelBox({ x, y }, size.w, size.h, bounds.width, bounds.height);
+      labels.push({ text: name, pin, x: clamped.x, y: clamped.y, w: size.w, h: size.h });
+    });
+  });
+
+  // Spread callouts that would otherwise sit on top of each other; leader
+  // lines keep each one visually tied to its pin.
+  const resolved = resolveLabelCollisions(labels.map(l => ({ x: l.x, y: l.y, w: l.w, h: l.h })));
+  resolved.forEach((pos, i) => {
+    labels[i].x = clampLabelBox(pos, labels[i].w, labels[i].h, bounds.width, bounds.height).x;
+    labels[i].y = clampLabelBox(pos, labels[i].w, labels[i].h, bounds.width, bounds.height).y;
+  });
+
+  return (
+    <svg
+      className="wokwi-pin-overlay"
+      style={{
+        position: 'absolute', top: 0, left: 0,
+        width: `${bounds.width}px`, height: `${bounds.height}px`,
+        overflow: 'visible', pointerEvents: 'none', zIndex: 7,
+      }}
+    >
+      {labels.map((l, i) => (
+        <g key={`pin-${i}`}>
+          <line
+            x1={l.pin.cx} y1={l.pin.cy} x2={l.x} y2={l.y}
+            stroke="rgba(0,255,128,0.45)" strokeWidth={1}
+          />
+          <rect
+            x={l.x - l.w / 2} y={l.y - l.h / 2}
+            width={l.w} height={l.h} rx={3}
+            fill="#0b1220" fillOpacity={0.94}
+            stroke="rgba(0,255,128,0.55)" strokeWidth={1}
+          />
+          <text
+            x={l.x} y={l.y}
+            textAnchor="middle" dominantBaseline="central"
+            fill="#c8ffdb" fontSize={fontSize}
+            fontFamily="monospace" fontWeight="bold"
+          >
+            {l.text}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+});
 
 // ─── Main SimulationView ─────────────────────────────────────────────────────
+// Parts whose own drag gesture must not be hijacked for move-drag
+// (dragging their label still moves them).
+const NO_BODY_DRAG_TYPES = new Set(['wokwi-potentiometer', 'wokwi-slide-potentiometer', 'wokwi-rotary-dialer']);
+
+type PickerState =
+  | { kind: 'wire'; key: string; label: string }
+  | { kind: 'part'; partId: string; label: string };
+
 export default function SimulationView() {
-  const { circuitJson, editorCode, selectedBoard, setCircuitJson } = useApp();
+  const {
+    circuitJson, editorCode, selectedBoard, setCircuitJson, activeFileId,
+    wireColors, partColors, partPositions,
+    setWireColorOverride, setPartColorOverride, setPartPositionOverride,
+  } = useApp();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isGenerating, setIsGenerating] = useState(false);
-  const [partPins, setPartPins] = useState<Record<string, ElementPin[]>>({});
-  const isDragging = useRef(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [showIssues, setShowIssues] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [partPins, setPartPins] = useState<Record<string, { type: string; pins: ElementPin[] }>>({});
+  const [hoveredPartId, setHoveredPartId] = useState<string | null>(null);
+  const handlePartHover = useCallback((id: string | null) => setHoveredPartId(id), []);
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [selectedWireKey, setSelectedWireKey] = useState<string | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  // Pin names are opt-in per component: only shown after choosing them
+  const [pinNamesVisible, setPinNamesVisible] = useState<Record<string, boolean>>({});
+  const [dragPos, setDragPos] = useState<{ id: string; left: number; top: number } | null>(null);
+  const [isDraggingPart, setIsDraggingPart] = useState(false);
+  const downPosRef = useRef<{ x: number; y: number } | null>(null);
+  const partDragRef = useRef<{ id: string; mx: number; my: number; origLeft: number; origTop: number; moved: boolean } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const wrapRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef({ mx: 0, my: 0, px: 0, py: 0 });
-  const hasAttemptedGen = useRef(false);
+  const draggingRef = useRef(false);
+  const generatingRef = useRef(false);
+  const fittedForRef = useRef<string | null>(null);
+  const pinSigRef = useRef<Record<string, string>>({});
 
-  const handlePinsLoaded = useCallback((partId: string, pins: ElementPin[]) => {
-    setPartPins(prev => ({ ...prev, [partId]: pins }));
+  const handlePinsLoaded = useCallback((partId: string, partType: string, pins: ElementPin[]) => {
+    const sig = `${partType}|${pins.map(p => `${p.name}:${p.x},${p.y}`).join(';')}`;
+    if (pinSigRef.current[partId] === sig) return; // avoid re-render storms
+    pinSigRef.current[partId] = sig;
+    setPartPins(prev => ({ ...prev, [partId]: { type: partType, pins } }));
   }, []);
 
   const handleGenerate = useCallback(async () => {
+    if (generatingRef.current) return;
+    generatingRef.current = true;
+    const codeAtStart = editorCode;
+    const fileAtStart = activeFileId;
+    setGenError(null);
     setIsGenerating(true);
     try {
       const response = await window.electronAPI.aiGenerateCircuit({
-        code: editorCode,
+        code: codeAtStart,
         board: selectedBoard.name,
       });
-      const match = response.match(/```circuit\n([\s\S]*?)```/);
-      if (match) {
-        setCircuitJson(match[1].trim());
-      } else if (response.includes('{')) {
-        const jsonStart = response.indexOf('{');
-        const jsonEnd = response.lastIndexOf('}');
-        setCircuitJson(response.slice(jsonStart, jsonEnd + 1));
+      let extracted = extractCircuitJson(response);
+      if (!extracted && response.includes('{')) {
+        // Standalone generator may return bare JSON without the fence
+        const start = response.indexOf('{');
+        const end = response.lastIndexOf('}');
+        if (end > start) extracted = response.slice(start, end + 1);
+      }
+      if (extracted) {
+        setCircuitJson(extracted);
+        if (fileAtStart) circuitCodeHashes.set(fileAtStart, hashCode(codeAtStart));
       } else if (response.includes('UNSUPPORTED')) {
         setCircuitJson('UNSUPPORTED');
+      } else {
+        setGenError('The AI response did not contain a usable circuit. Use “Refresh Diagram” to try again.');
       }
     } catch (e) {
       console.error(e);
+      setGenError('Circuit generation failed — check your connection / API keys, then try Refresh.');
     }
+    generatingRef.current = false;
     setIsGenerating(false);
-  }, [editorCode, selectedBoard.name, setCircuitJson]);
+  }, [editorCode, selectedBoard.name, setCircuitJson, activeFileId]);
 
+  // Auto-generate at most once per (file, code version), remembered across
+  // view switches so reopening the simulation tab doesn't re-bill the API.
   useEffect(() => {
-    hasAttemptedGen.current = false;
-  }, [editorCode, circuitJson]);
+    if (circuitJson || !editorCode.trim() || generatingRef.current) return;
+    const key = `${activeFileId}:${hashCode(editorCode)}`;
+    if (attemptedGenerations.has(key)) return;
+    attemptedGenerations.add(key);
+    handleGenerate();
+  }, [circuitJson, editorCode, activeFileId, handleGenerate]);
 
+  const parsed = useMemo(() => parseCircuit(circuitJson), [circuitJson]);
+  const { parts, connections, issues, parseError, unsupported } = parsed;
+
+  // User-moved positions (saved overrides, or the live drag position) win
+  // over the generated layout.
+  const effectiveParts = useMemo(() => parts.map(p => {
+    if (dragPos && dragPos.id === p.id) return { ...p, left: dragPos.left, top: dragPos.top };
+    const saved = partPositions[p.id];
+    return saved ? { ...p, left: saved.left, top: saved.top } : p;
+  }), [parts, partPositions, dragPos]);
+  const bounds = useMemo(() => computeBounds(effectiveParts), [effectiveParts]);
+
+  // New diagram → clear selection/picker (overrides are cleared in context)
   useEffect(() => {
-    if (!circuitJson && editorCode.trim().length > 0 && !hasAttemptedGen.current && !isGenerating) {
-      hasAttemptedGen.current = true;
-      handleGenerate();
-    }
-  }, [circuitJson, editorCode, handleGenerate, isGenerating]);
-
-  const { parts, connections } = useMemo(() => {
-    if (!circuitJson) return { parts: [] as Part[], connections: [] as Connection[] };
-    try {
-      const j = JSON.parse(circuitJson);
-      const parsedParts = computeLayout((j.parts || []) as Part[]);
-      const partIds = new Set(parsedParts.map(p => p.id.toLowerCase()));
-
-      // Filter connections: only keep wires where BOTH endpoints reference parts that exist
-      const rawConns = (j.connections || []) as Connection[];
-      const validConns = rawConns.filter((conn: any) => {
-        const normalized = normalizeConnection(conn);
-        if (!normalized) return false;
-
-        const fromPart = normalized.from.split(':')[0].toLowerCase();
-        const toPart = normalized.to.split(':')[0].toLowerCase();
-
-        const fromExists = partIds.has(fromPart);
-        const toExists = partIds.has(toPart);
-
-        if (!fromExists || !toExists) {
-          console.warn(`[Circuit] Dropping wire "${normalized.from}" → "${normalized.to}": part "${!fromExists ? fromPart : toPart}" not in diagram`);
-        }
-        return fromExists && toExists;
-      });
-
-      console.log(`[Circuit] ${rawConns.length} raw connections → ${validConns.length} valid (${rawConns.length - validConns.length} dropped)`);
-
-      return {
-        parts: parsedParts,
-        connections: validConns,
-      };
-    } catch {
-      return { parts: [] as Part[], connections: [] as Connection[] };
-    }
+    setSelectedPartId(null);
+    setSelectedWireKey(null);
+    setPicker(null);
+    setPinNamesVisible({});
+    setDragPos(null);
   }, [circuitJson]);
 
+  const isStale = !!(
+    activeFileId &&
+    circuitJson &&
+    circuitCodeHashes.get(activeFileId) &&
+    circuitCodeHashes.get(activeFileId) !== hashCode(editorCode)
+  );
+
+  const fitToView = useCallback(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const t = fitTransform(bounds, el.clientWidth, el.clientHeight);
+    setZoom(t.zoom);
+    setPan({ x: t.panX, y: t.panY });
+  }, [bounds]);
+
+  // Frame a newly generated/loaded diagram instead of leaving it at 100%
+  // zoom anchored to the top-left corner.
+  useEffect(() => {
+    if (circuitJson && effectiveParts.length > 0 && fittedForRef.current !== circuitJson) {
+      fittedForRef.current = circuitJson;
+      fitToView();
+    }
+  }, [circuitJson, effectiveParts.length, fitToView]);
+
+  // Pin positions: live pinInfo wins, known-offset fallbacks fill any gaps
+  // (and cover the first paint before elements upgrade). Both are rotated
+  // around the part center so rotated parts keep correct wire endpoints —
+  // the fallback path previously ignored rotation entirely.
   const partCenters = useMemo(() => {
     const m: Record<string, { cx: number; cy: number }> = {};
-    parts.forEach(p => {
+    effectiveParts.forEach(p => {
       const size = getPartSize(p.type);
       const partLeft = p.left || 0;
       const partTop = p.top || 0;
       const centerX = partLeft + size.w / 2;
       const centerY = partTop + size.h / 2;
       const rotate = p.rotate || 0;
-      const rad = (rotate * Math.PI) / 180;
 
-      // Fallback: component center if pin name is omitted or missing
       m[p.id] = { cx: centerX, cy: centerY };
 
-      // First: use live pinInfo from the Wokwi element if available
-      const pins = partPins[p.id];
-      if (pins && pins.length > 0) {
-        pins.forEach(pin => {
+      const offsets = KNOWN_PIN_OFFSETS[p.type];
+      if (offsets) {
+        Object.keys(offsets).forEach(pinName => {
+          const pos = getFallbackPinPos(p.type, pinName, partLeft, partTop);
+          if (pos) {
+            const r = rotatePoint(pos.cx, pos.cy, centerX, centerY, rotate);
+            m[`${p.id}:${pinName}`] = { cx: r.x, cy: r.y };
+          }
+        });
+      }
+
+      const entry = partPins[p.id];
+      if (entry && entry.type === p.type && entry.pins.length > 0) {
+        entry.pins.forEach(pin => {
           const relX = pin.x - size.w / 2;
           const relY = pin.y - size.h / 2;
-
+          const rad = (rotate * Math.PI) / 180;
           const rotX = relX * Math.cos(rad) - relY * Math.sin(rad);
           const rotY = relX * Math.sin(rad) + relY * Math.cos(rad);
-
-          m[`${p.id}:${pin.name}`] = {
-            cx: centerX + rotX,
-            cy: centerY + rotY
-          };
+          m[`${p.id}:${pin.name}`] = { cx: centerX + rotX, cy: centerY + rotY };
         });
-      } else {
-        // Fallback: use known pin offsets for this component type
-        const offsets = KNOWN_PIN_OFFSETS[p.type];
-        if (offsets) {
-          Object.keys(offsets).forEach(pinName => {
-            const pos = getFallbackPinPos(p.type, pinName, partLeft, partTop);
-            if (pos) {
-              m[`${p.id}:${pinName}`] = pos;
-            }
-          });
-        }
       }
     });
-    console.log('[SimulationView] partCenters map:', Object.keys(m));
     return m;
-  }, [parts, partPins]);
+  }, [effectiveParts, partPins]);
+
+  const zoomAt = useCallback((clientX: number, clientY: number, nextZoom: number) => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+    const clamped = Math.min(3, Math.max(0.2, nextZoom));
+    // Keep the canvas point under the cursor stationary (zoom-to-cursor)
+    setPan({
+      x: mx - (mx - pan.x) * (clamped / zoom),
+      y: my - (my - pan.y) * (clamped / zoom),
+    });
+    setZoom(clamped);
+  }, [pan, zoom]);
 
   const onMouseDown = useCallback((e: React.MouseEvent) => {
-    isDragging.current = true;
+    if (e.button !== 0 && e.button !== 1) return;
+    downPosRef.current = { x: e.clientX, y: e.clientY };
+    // Don't steal drags that start on a component — pushbuttons,
+    // potentiometers and friends are meant to be interacted with.
+    if ((e.target as HTMLElement).closest('.wokwi-part-container')) return;
+    // Clicking empty canvas (or starting a pan) deselects; wire clicks
+    // re-select on the subsequent click event.
+    setSelectedPartId(null);
+    setSelectedWireKey(null);
+    setPicker(null);
+    draggingRef.current = true;
+    setIsDragging(true);
     dragStart.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y };
   }, [pan]);
 
   const onMouseMove = useCallback((e: React.MouseEvent) => {
-    if (!isDragging.current) return;
+    if (!draggingRef.current) return;
     setPan({
       x: dragStart.current.px + (e.clientX - dragStart.current.mx),
       y: dragStart.current.py + (e.clientY - dragStart.current.my),
     });
   }, []);
 
-  const onMouseUp = useCallback(() => { isDragging.current = false; }, []);
+  const onMouseUp = useCallback(() => {
+    draggingRef.current = false;
+    setIsDragging(false);
+  }, []);
 
   const onWheel = useCallback((e: React.WheelEvent) => {
-    setZoom(z => Math.min(3, Math.max(0.2, z - e.deltaY * 0.001)));
+    zoomAt(e.clientX, e.clientY, zoom - e.deltaY * 0.001 * zoom);
+  }, [zoom, zoomAt]);
+
+  const zoomByStep = useCallback((delta: number) => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, zoom + delta);
+  }, [zoom, zoomAt]);
+
+  // ─── Selection, recolor picker, drag-to-move ─────────────────────────────
+  const wasDragClick = useCallback((clientX: number, clientY: number) => {
+    const d = downPosRef.current;
+    return !!d && Math.hypot(clientX - d.x, clientY - d.y) > 5;
+  }, []);
+
+  const handlePartMouseDown = useCallback((e: React.MouseEvent, part: CircuitPart) => {
+    if (e.button !== 0) return;
+    downPosRef.current = { x: e.clientX, y: e.clientY };
+    const onLabel = !!(e.target as HTMLElement).closest('.wokwi-part-label');
+    if (NO_BODY_DRAG_TYPES.has(part.type) && !onLabel) return;
+    partDragRef.current = { id: part.id, mx: e.clientX, my: e.clientY, origLeft: part.left || 0, origTop: part.top || 0, moved: false };
+  }, []);
+
+  // Dragging a component moves it (wires follow live); a clean click selects.
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const d = partDragRef.current;
+      if (!d) return;
+      const dx = e.clientX - d.mx, dy = e.clientY - d.my;
+      if (!d.moved && Math.hypot(dx, dy) > 5) { d.moved = true; setIsDraggingPart(true); }
+      if (d.moved) setDragPos({ id: d.id, left: d.origLeft + dx / zoomRef.current, top: d.origTop + dy / zoomRef.current });
+    };
+    const onUp = (e: MouseEvent) => {
+      const d = partDragRef.current;
+      if (!d) return;
+      if (d.moved) {
+        setPartPositionOverride(d.id, {
+          left: Math.round(d.origLeft + (e.clientX - d.mx) / zoomRef.current),
+          top: Math.round(d.origTop + (e.clientY - d.my) / zoomRef.current),
+        });
+        setSelectedPartId(d.id);
+      }
+      partDragRef.current = null;
+      setDragPos(null);
+      setIsDraggingPart(false);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+  }, [setPartPositionOverride]);
+
+  const handlePartClick = useCallback((part: CircuitPart, e: React.MouseEvent) => {
+    if (wasDragClick(e.clientX, e.clientY)) return;
+    setSelectedPartId(part.id);
+    setSelectedWireKey(null);
+    // Clicking a component opens its options panel in the screen corner
+    setPicker({ kind: 'part', partId: part.id, label: part.id });
+  }, [wasDragClick]);
+
+  const handleWireClick = useCallback((key: string, label: string, x: number, y: number) => {
+    if (wasDragClick(x, y)) return;
+    setSelectedWireKey(key);
+    setSelectedPartId(null);
+    setPicker({ kind: 'wire', key, label });
+  }, [wasDragClick]);
+
+  const applyPickerColor = useCallback((color: string | null) => {
+    if (!picker) return;
+    if (picker.kind === 'wire') setWireColorOverride(picker.key, color);
+    else setPartColorOverride(picker.partId, color);
+  }, [picker, setWireColorOverride, setPartColorOverride]);
+
+  const togglePinNames = useCallback((partId: string) => {
+    setPinNamesVisible(prev => ({ ...prev, [partId]: !prev[partId] }));
+  }, []);
+
+  const pickerHasOverride = picker?.kind === 'wire'
+    ? !!wireColors[picker.key]
+    : picker?.kind === 'part' ? !!partColors[picker.partId] : false;
+
+  // Close the panel on outside clicks — without a full-screen backdrop,
+  // which used to swallow drags that started on a component.
+  useEffect(() => {
+    if (!picker) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest('.sim-color-picker') || el.closest('.wokwi-part-container')) return;
+      setPicker(null);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, [picker]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setPicker(null);
+      setSelectedPartId(null);
+      setSelectedWireKey(null);
+      setHoveredPartId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   if (!circuitJson || parts.length === 0) {
@@ -777,24 +802,31 @@ export default function SimulationView() {
           )}
         </div>
 
-        {circuitJson === 'UNSUPPORTED' ? (
+        {unsupported ? (
           <>
             <h3>Simulation Not Supported</h3>
             <p>I'm sorry, but simulation is not supported for the <strong>{selectedBoard.name}</strong> board yet. Please build and run this directly on the hardware.</p>
+          </>
+        ) : parseError ? (
+          <>
+            <h3>Circuit Could Not Be Read</h3>
+            <p style={{ maxWidth: 440 }}>{parseError}</p>
+            {genError && <p style={{ maxWidth: 440 }}>{genError}</p>}
           </>
         ) : (
           <>
             <h3>{isGenerating ? "Generating Circuit..." : "No Circuit Diagram"}</h3>
             <p>Ask the AI to generate a circuit and it will appear here with Wokwi visuals.</p>
+            {genError && <p style={{ maxWidth: 440 }}>{genError}</p>}
           </>
         )}
 
-        {!isGenerating && circuitJson !== 'UNSUPPORTED' && (
+        {!isGenerating && !unsupported && (
           <button
             onClick={handleGenerate}
             style={{ marginTop: 16, background: 'var(--accent-color)', color: 'white', border: 'none', padding: '8px 16px', borderRadius: 4, cursor: 'pointer', fontFamily: 'inherit', fontWeight: '500' }}
           >
-            Generate Diagram from Code
+            {parseError ? 'Regenerate Diagram' : 'Generate Diagram from Code'}
           </button>
         )}
       </div>
@@ -814,44 +846,172 @@ export default function SimulationView() {
           {isGenerating ? <div className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} /> : "↻"}
           {isGenerating ? "Generating..." : "Refresh Diagram"}
         </button>
+        {isStale && (
+          <span className="sim-stale-badge" title="The code changed after this diagram was generated">
+            ⚠ Code changed — diagram may be out of date
+          </span>
+        )}
+        {genError && <span className="sim-gen-error">{genError}</span>}
+        {issues.length > 0 && (
+          <button
+            className="sim-issues-toggle"
+            onClick={() => setShowIssues(v => !v)}
+            title={issues.map(i => i.message).join('\n')}
+          >
+            ⚠ {issues.length} issue{issues.length !== 1 ? 's' : ''}
+          </button>
+        )}
         <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', fontSize: 11 }}>
-          Drag to pan · Scroll to zoom
+          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover for wire labels · Click a component for pin names / colors · Drag to move
         </span>
       </div>
 
+      {showIssues && issues.length > 0 && (
+        <div className="sim-issues">
+          <ul>
+            {issues.map((issue, i) => (
+              <li key={i}>{issue.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div
         className="circuit-diagram-wrap"
+        ref={wrapRef}
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}
         onMouseUp={onMouseUp}
         onMouseLeave={onMouseUp}
         onWheel={onWheel}
-        style={{ cursor: isDragging.current ? 'grabbing' : 'grab' }}
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest('.wokwi-part-container')) return;
+          fitToView();
+        }}
+        style={{ cursor: isDragging || isDraggingPart ? 'grabbing' : 'grab' }}
       >
         <div
           className="circuit-canvas"
           style={{
+            width: bounds.width,
+            height: bounds.height,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: '0 0',
+            // lets CSS keep part-name text legible at fit-to-view zoom
+            ['--sim-zoom-inv' as any]: 1 / zoom,
           }}
         >
           {/* Parts (render first so wires draw on top) */}
-          {parts.map(part => (
-            <WokwiPart key={part.id} part={part} onPinsLoaded={handlePinsLoaded} />
+          {effectiveParts.map(part => (
+            <WokwiPart
+              key={part.id}
+              part={part}
+              onPinsLoaded={handlePinsLoaded}
+              onHover={handlePartHover}
+              isSelected={selectedPartId === part.id}
+              colorOverride={partColors[part.id]}
+              onPartMouseDown={handlePartMouseDown}
+              onPartClick={handlePartClick}
+            />
           ))}
 
           {/* Wire overlay (rendered after parts so it's on top) */}
-          <WireOverlay connections={connections} parts={parts} partMap={partCenters} />
+          <WireOverlay
+            connections={connections}
+            parts={effectiveParts}
+            partMap={partCenters}
+            width={bounds.width}
+            height={bounds.height}
+            zoom={zoom}
+            hoveredPartId={hoveredPartId}
+            wireColors={wireColors}
+            selectedWireKey={selectedWireKey}
+            onWireClick={handleWireClick}
+          />
+
+          {/* Pin names on top of everything, halo-backed and collision-free */}
+          <PinNameOverlay
+            parts={effectiveParts}
+            partPins={partPins}
+            partCenters={partCenters}
+            visiblePartIds={new Set(
+              Object.keys(pinNamesVisible)
+                .filter(id => pinNamesVisible[id])
+                .map(id => id.toLowerCase())
+            )}
+            bounds={bounds}
+            zoom={zoom}
+          />
         </div>
       </div>
 
       {/* Zoom controls */}
       <div className="circuit-zoom-controls">
-        <button onClick={() => setZoom(z => Math.min(3, z + 0.2))}>+</button>
+        <button onClick={() => zoomByStep(0.2)} title="Zoom in">+</button>
         <span>{Math.round(zoom * 100)}%</span>
-        <button onClick={() => setZoom(z => Math.max(0.2, z - 0.2))}>−</button>
-        <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}>⌂</button>
+        <button onClick={() => zoomByStep(-0.2)} title="Zoom out">−</button>
+        <button onClick={fitToView} title="Fit diagram to view">⤢</button>
       </div>
+
+      {/* Component / wire options panel — always docked in the corner */}
+      {picker && (
+        <>
+          <div className="sim-color-picker">
+            <div className="sim-panel-head">
+              <span className="sim-panel-title">{picker.label}</span>
+              <button className="sim-panel-close" title="Close" onClick={() => setPicker(null)}>×</button>
+            </div>
+
+            {picker.kind === 'part' && (
+              <button
+                className={`sim-panel-row${pinNamesVisible[picker.partId] ? ' active' : ''}`}
+                onClick={() => togglePinNames(picker.partId)}
+              >
+                <span>🏷 Pin names</span>
+                <span className="sim-panel-value">{pinNamesVisible[picker.partId] ? 'On' : 'Off'}</span>
+              </button>
+            )}
+
+            {(picker.kind === 'wire' || COLORABLE_PART_TYPES.has(
+              effectiveParts.find(p => p.id === picker.partId)?.type || ''
+            )) && (
+              <div className="sim-panel-section">
+                <div className="sim-panel-label">{picker.kind === 'wire' ? 'Wire color' : 'Component color'}</div>
+                <div className="sim-color-swatches">
+                  {WIRE_COLOR_CHOICES.map(c => (
+                    <button
+                      key={c}
+                      className="sim-color-swatch"
+                      style={{ background: c }}
+                      title={c}
+                      onClick={() => applyPickerColor(c)}
+                    />
+                  ))}
+                </div>
+                {pickerHasOverride && (
+                  <button className="sim-color-reset" onClick={() => applyPickerColor(null)}>
+                    Reset to original color
+                  </button>
+                )}
+              </div>
+            )}
+
+            {picker.kind === 'part' && partPositions[picker.partId] && (
+              <button
+                className="sim-panel-row"
+                onClick={() => {
+                  setPartPositionOverride(picker.partId, null);
+                  setPinNamesVisible(prev => ({ ...prev, [picker.partId]: false }));
+                }}
+              >
+                <span>↺ Reset position</span>
+              </button>
+            )}
+
+            <div className="sim-panel-foot">Click empty canvas or press Esc to deselect</div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

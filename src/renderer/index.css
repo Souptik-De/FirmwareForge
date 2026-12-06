@@ -1742,18 +1742,61 @@ input, textarea, select { font-family: var(--font-ui); }
   position: absolute;
   top: 0;
   left: 0;
-  width: 3000px;
-  height: 2000px;
+  /* width/height are set inline from the computed circuit bounds */
 }
 
 .wokwi-wire-overlay {
   position: absolute;
   top: 0;
   left: 0;
-  width: 3000px;
-  height: 2000px;
   pointer-events: none;
   z-index: 5;
+}
+
+.sim-stale-badge {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sim-gen-error {
+  color: var(--error);
+  font-size: 11px;
+}
+
+.sim-issues-toggle {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.10);
+  color: #b45309;
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.sim-issues {
+  background: rgba(245, 158, 11, 0.08);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.sim-issues ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.sim-issues li {
+  margin: 2px 0;
 }
 
 .wokwi-part-container {
@@ -1765,9 +1808,166 @@ input, textarea, select { font-family: var(--font-ui); }
   filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5));
 }
 
+/* Pin dots stay hidden until the part itself is hovered (Wokwi-style) */
+.wokwi-pin-point {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.wokwi-part-container:hover .wokwi-pin-point {
+  opacity: 1;
+}
+
+/* Part name stays hidden until the part is hovered or selected */
+.wokwi-part-label {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.wokwi-part-container:hover .wokwi-part-label,
+.wokwi-part-container.selected .wokwi-part-label {
+  opacity: 1;
+}
+
+.wokwi-part-container {
+  cursor: grab;
+}
+/* Hovered/selected parts sit above wires so their names stay readable */
+.wokwi-part-container:hover,
+.wokwi-part-container.selected {
+  z-index: 8;
+}
+.wokwi-part-container.selected {
+  outline: 2px dashed #44ff88;
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.wokwi-part-label {
+  display: inline-block;
+  background: rgba(11, 18, 32, 0.92);
+  border: 1px solid rgba(68, 255, 136, 0.45);
+  border-radius: 3px;
+  padding: 1px 6px;
+}
+
+.sim-color-picker {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 61;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  padding: 12px 14px 10px;
+  width: 236px;
+}
+
+.sim-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sim-panel-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sim-panel-close {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.sim-panel-close:hover { color: var(--text-primary); }
+
+.sim-panel-section { margin-top: 6px; }
+
+.sim-panel-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.sim-panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 7px 9px;
+  cursor: pointer;
+  margin-bottom: 6px;
+}
+.sim-panel-row:hover { border-color: var(--accent-color, var(--accent)); }
+.sim-panel-row.active {
+  border-color: #44ff88;
+  background: rgba(68, 255, 136, 0.09);
+}
+.sim-panel-value {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.sim-panel-row.active .sim-panel-value { color: #44ff88; }
+
+.sim-panel-foot {
+  margin-top: 9px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.sim-color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sim-color-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+}
+.sim-color-swatch:hover {
+  transform: scale(1.15);
+  border-color: #fff;
+}
+
+.sim-color-reset {
+  margin-top: 8px;
+  background: none;
+  border: none;
+  color: var(--accent-color, var(--accent));
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+}
+
 .wokwi-part-label {
   text-align: center;
-  font-size: 10px;
+  font-size: min(20px, calc(12px * var(--sim-zoom-inv, 1)));
   font-weight: 700;
   color: rgba(255,255,255,0.7);
   margin-top: 2px;
