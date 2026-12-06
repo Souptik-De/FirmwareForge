@@ -682,6 +682,41 @@ export function resolveLabelCollisions(labels: LabelBox[]): Point[] {
   return pos;
 }
 
+export interface Rect { x: number; y: number; w: number; h: number }
+
+/** Label center for a routed path: offset perpendicular off the longest
+ *  segment, shifted along it by stagger (see routeWire). */
+function labelOnPath(pts: Point[], stagger: number, labelWidth: number, fontSize: number, a: Point, b: Point): Point {
+  const labelH = fontSize + 6;
+  let label: Point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - labelH / 2 - 3 };
+  let longest = -1;
+  let longestIdx = -1;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const len = Math.abs(pts[i + 1].x - pts[i].x) + Math.abs(pts[i + 1].y - pts[i].y);
+    if (len > longest) { longest = len; longestIdx = i; }
+  }
+  if (longestIdx >= 0) {
+    const p = pts[longestIdx];
+    const q = pts[longestIdx + 1];
+    let frac = 0.5;
+    if (longest > 60) {
+      frac = Math.min(0.78, Math.max(0.22, 0.5 + ((stagger % 5) - 2) * 0.07));
+    }
+    const mx = p.x + (q.x - p.x) * frac;
+    const my = p.y + (q.y - p.y) * frac;
+    if (Math.abs(q.y - p.y) < Math.abs(q.x - p.x)) {
+      label = { x: mx, y: my - labelH / 2 - 3 }; // horizontal run: sit above it
+    } else {
+      label = { x: mx + labelWidth / 2 + 7, y: my }; // vertical run: sit right of it
+    }
+  }
+  return label;
+}
+
+function pointsToPath(pts: Point[]): string {
+  return pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`).join(' ');
+}
+
 /**
  * Route a wire between two pins as an orthogonal path with short exit stubs
  * leaving each part along its pin's outward edge. `stagger` (0-based count
@@ -720,36 +755,144 @@ export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, st
   // Drop duplicate / collinear-ish consecutive points
   const clean = pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.5 || Math.abs(p.y - pts[i - 1].y) > 0.5);
 
-  // Label: center offset perpendicular off the longest segment, shifted
-  // along it by stagger so labels of parallel wires spread out.
-  const labelH = fontSize + 6;
-  let label: Point = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - labelH / 2 - 3 };
-  let longest = -1;
-  let longestIdx = -1;
-  for (let i = 0; i < clean.length - 1; i++) {
-    const len = Math.abs(clean[i + 1].x - clean[i].x) + Math.abs(clean[i + 1].y - clean[i].y);
-    if (len > longest) { longest = len; longestIdx = i; }
-  }
-  if (longestIdx >= 0) {
-    const p = clean[longestIdx];
-    const q = clean[longestIdx + 1];
-    let frac = 0.5;
-    if (longest > 60) {
-      frac = Math.min(0.78, Math.max(0.22, 0.5 + ((stagger % 5) - 2) * 0.07));
-    }
-    const mx = p.x + (q.x - p.x) * frac;
-    const my = p.y + (q.y - p.y) * frac;
-    if (Math.abs(q.y - p.y) < Math.abs(q.x - p.x)) {
-      label = { x: mx, y: my - labelH / 2 - 3 }; // horizontal run: sit above it
-    } else {
-      label = { x: mx + labelWidth / 2 + 7, y: my }; // vertical run: sit right of it
-    }
-  }
-
   return {
-    path: clean.map((p, i) => `${i === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`).join(' '),
-    label,
+    path: pointsToPath(clean),
+    label: labelOnPath(clean, stagger, labelWidth, fontSize, a, b),
   };
+}
+
+/**
+ * Like routeWire, but the path bends around component rectangles instead of
+ * crossing them — Wokwi-style. A* over a Hanan grid (endpoint + obstacle-edge
+ * coordinates) with a bend penalty; forced exit stubs at both pins. Falls
+ * back to routeWire if no obstacle-free path exists.
+ */
+export function routeWireAvoiding(
+  a: Point, b: Point, aCenter: Point, bCenter: Point,
+  obstacles: Rect[], stagger = 0, labelWidth = 0, fontSize = 9,
+): { path: string; label: Point } {
+  const fallback = () => routeWire(a, b, aCenter, bCenter, stagger, labelWidth, fontSize);
+  if (!obstacles.length) return fallback();
+
+  const dirA = exitDirection(a, aCenter);
+  const dirB = exitDirection(b, bCenter);
+  const baseStub = 26 + Math.min(stagger, 6) * 10;
+
+  const solve = (margin: number, stubLen: number): Point[] | null => {
+    const a2: Point = { x: a.x + dirA.dx * stubLen, y: a.y + dirA.dy * stubLen };
+    const b2: Point = { x: b.x + dirB.dx * stubLen, y: b.y + dirB.dy * stubLen };
+    const inflated = obstacles.map(o => ({ x: o.x - margin, y: o.y - margin, w: o.w + margin * 2, h: o.h + margin * 2 }));
+    const insideAny = (p: Point) => inflated.some(r => p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h);
+    if (insideAny(a2) || insideAny(b2)) return null;
+
+    const round1 = (v: number) => Math.round(v * 10) / 10;
+    const xs = [...new Set([a2.x, b2.x, ...inflated.flatMap(r => [r.x, r.x + r.w])].map(round1))].sort((p, q) => p - q);
+    const ys = [...new Set([a2.y, b2.y, ...inflated.flatMap(r => [r.y, r.y + r.h])].map(round1))].sort((p, q) => p - q);
+    const startIx = xs.indexOf(round1(a2.x));
+    const startIy = ys.indexOf(round1(a2.y));
+    const goalIx = xs.indexOf(round1(b2.x));
+    const goalIy = ys.indexOf(round1(b2.y));
+    if (startIx < 0 || startIy < 0 || goalIx < 0 || goalIy < 0) return null;
+
+    const pointBlocked = (ix: number, iy: number) => insideAny({ x: xs[ix], y: ys[iy] });
+    const segmentBlocked = (ix1: number, iy1: number, ix2: number, iy2: number) => {
+      const x1 = xs[ix1], y1 = ys[iy1], x2 = xs[ix2], y2 = ys[iy2];
+      return inflated.some(r => {
+        if (y1 === y2) {
+          if (!(y1 > r.y && y1 < r.y + r.h)) return false;
+          const lo = Math.max(Math.min(x1, x2), r.x);
+          const hi = Math.min(Math.max(x1, x2), r.x + r.w);
+          return hi > lo;
+        }
+        if (!(x1 > r.x && x1 < r.x + r.w)) return false;
+        const lo = Math.max(Math.min(y1, y2), r.y);
+        const hi = Math.min(Math.max(y1, y2), r.y + r.h);
+        return hi > lo;
+      });
+    };
+
+    // A* over (ix, iy, entryDir); dir 0..3 = E,S,W,N steps, 4 = start
+    const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]] as const;
+    const BEND = 16;
+    const key = (ix: number, iy: number, d: number) => `${ix},${iy},${d}`;
+    const dist = new Map<string, number>();
+    const cameFrom = new Map<string, string>();
+    const startKey = key(startIx, startIy, 4);
+    dist.set(startKey, 0);
+    const open: Array<{ k: string; ix: number; iy: number; d: number; f: number }> = [
+      { k: startKey, ix: startIx, iy: startIy, d: 4, f: Math.abs(b2.x - a2.x) + Math.abs(b2.y - a2.y) },
+    ];
+    let goalKey: string | null = null;
+
+    while (open.length) {
+      let bestIdx = 0;
+      for (let i = 1; i < open.length; i++) if (open[i].f < open[bestIdx].f) bestIdx = i;
+      const cur = open.splice(bestIdx, 1)[0];
+      const curDist = dist.get(cur.k) ?? Infinity;
+      const heuristic = Math.abs(xs[goalIx] - xs[cur.ix]) + Math.abs(ys[goalIy] - ys[cur.iy]);
+      if (curDist + heuristic > cur.f + 0.5) continue;
+      if (cur.ix === goalIx && cur.iy === goalIy) { goalKey = cur.k; break; }
+
+      for (let d = 0; d < 4; d++) {
+        const nix = cur.ix + DIRS[d][0];
+        const niy = cur.iy + DIRS[d][1];
+        if (nix < 0 || niy < 0 || nix >= xs.length || niy >= ys.length) continue;
+        if (pointBlocked(nix, niy)) continue;
+        if (segmentBlocked(cur.ix, cur.iy, nix, niy)) continue;
+        const stepLen = Math.abs(xs[nix] - xs[cur.ix]) + Math.abs(ys[niy] - ys[cur.iy]);
+        const bend = cur.d !== 4 && cur.d !== d ? BEND : 0;
+        const nd = curDist + stepLen + bend;
+        const nk = key(nix, niy, d);
+        if (nd < (dist.get(nk) ?? Infinity)) {
+          dist.set(nk, nd);
+          cameFrom.set(nk, cur.k);
+          open.push({ k: nk, ix: nix, iy: niy, d, f: nd + Math.abs(xs[goalIx] - xs[nix]) + Math.abs(ys[goalIy] - ys[niy]) });
+        }
+      }
+    }
+    if (!goalKey) return null;
+
+    const gridPts: Point[] = [];
+    let kk: string | undefined = goalKey;
+    while (kk) {
+      const [ix, iy] = kk.split(',').map(Number);
+      gridPts.push({ x: xs[ix], y: ys[iy] });
+      kk = cameFrom.get(kk);
+    }
+    gridPts.reverse();
+    return [a, ...gridPts, b];
+  };
+
+  // Prefer generous clearance; tighten margin/stub only if a pin sits too
+  // close to a neighbour for the stricter configuration to be usable.
+  const attempts: Array<[number, number]> = [
+    [12, baseStub],
+    [6, baseStub],
+    [6, Math.max(14, baseStub * 0.55)],
+    [3, Math.max(14, baseStub * 0.55)],
+  ];
+  for (const [margin, stubLen] of attempts) {
+    const raw = solve(margin, stubLen);
+    if (!raw) continue;
+    const pts: Point[] = [];
+    raw.forEach(p => {
+      const last = pts[pts.length - 1];
+      if (!last || Math.abs(p.x - last.x) > 0.5 || Math.abs(p.y - last.y) > 0.5) pts.push(p);
+    });
+    const clean = pts.filter((p, i) => {
+      if (i === 0 || i === pts.length - 1) return true;
+      const prev = pts[i - 1], next = pts[i + 1];
+      const collinear =
+        (Math.abs(prev.x - p.x) < 0.5 && Math.abs(next.x - p.x) < 0.5) ||
+        (Math.abs(prev.y - p.y) < 0.5 && Math.abs(next.y - p.y) < 0.5);
+      return !collinear;
+    });
+    return {
+      path: pointsToPath(clean),
+      label: labelOnPath(clean, stagger, labelWidth, fontSize, a, b),
+    };
+  }
+  return fallback();
 }
 
 // ─── Full parse pipeline ──────────────────────────────────────────────────────

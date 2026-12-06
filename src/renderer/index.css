@@ -1808,6 +1808,15 @@ input, textarea, select { font-family: var(--font-ui); }
   filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5));
 }
 
+/* Pin dots stay hidden until the part itself is hovered (Wokwi-style) */
+.wokwi-pin-point {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.wokwi-part-container:hover .wokwi-pin-point {
+  opacity: 1;
+}
+
 .wokwi-part-label {
   text-align: center;
   font-size: 10px;

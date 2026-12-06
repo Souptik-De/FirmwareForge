@@ -3,7 +3,7 @@ import { useApp } from '../AppContext';
 import {
   TYPE_TO_TAG, getPartSize, getPartLabel, getFallbackPinPos, KNOWN_PIN_OFFSETS,
   rotatePoint, parseCircuit, extractCircuitJson, computeBounds, fitTransform,
-  routeWire, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
+  routeWireAvoiding, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
 } from '../circuit';
 import type { CircuitPart, CircuitConnection } from '../circuit';
 
@@ -26,9 +26,10 @@ const attemptedGenerations = new Set<string>();
 const circuitCodeHashes = new Map<string, string>();
 
 // ─── Wokwi part (custom element host) ─────────────────────────────────────────
-const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded }: {
+const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover }: {
   part: CircuitPart;
   onPinsLoaded?: (partId: string, partType: string, pins: ElementPin[]) => void;
+  onHover?: (partId: string | null) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [localPins, setLocalPins] = useState<ElementPin[]>([]);
@@ -89,6 +90,8 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded }: {
   return (
     <div
       className="wokwi-part-container"
+      onMouseEnter={() => onHover?.(part.id.toLowerCase())}
+      onMouseLeave={() => onHover?.(null)}
       style={{
         position: 'absolute',
         left: x,
@@ -127,13 +130,14 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded }: {
 });
 
 // ─── Wire renderer (SVG overlay) ─────────────────────────────────────────────
-const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom }: {
+const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom, hoveredPartId }: {
   connections: CircuitConnection[];
   parts: CircuitPart[];
   partMap: Record<string, { cx: number; cy: number }>;
   width: number;
   height: number;
   zoom: number;
+  hoveredPartId: string | null;
 }) {
   const partById = useMemo(() => {
     const map: Record<string, CircuitPart> = {};
@@ -204,7 +208,13 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
     label: { x: number; y: number };
     labelW: number;
     labelH: number;
+    fromPart: string;
+    toPart: string;
   }> = [];
+
+  // Wokwi-style routing: wires bend around component boxes, never over them
+  const obstacles = parts.map(p => ({ x: p.left || 0, y: p.top || 0, ...getPartSize(p.type) }));
+  const [hoveredWire, setHoveredWire] = useState<number | null>(null);
 
   connections.forEach((conn, i) => {
     const { from, to, color } = conn;
@@ -228,20 +238,38 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
 
     const text = `${from} → ${to}`;
     const est = estimateLabelSize(text, fontSize);
-    const { path, label } = routeWire(
+    const { path, label } = routeWireAvoiding(
       { x: a.cx, y: a.cy },
       { x: b.cx, y: b.cy },
       centerOf(partA, a),
       centerOf(partB, b),
+      obstacles,
       stagger,
       est.w,
       fontSize,
     );
-    wires.push({ path, a, b, color: resolveWireColor(color, i), text, label, labelW: est.w, labelH: est.h });
+    wires.push({
+      path, a, b,
+      color: resolveWireColor(color, i),
+      text, label, labelW: est.w, labelH: est.h,
+      fromPart: from.split(':')[0].toLowerCase(),
+      toPart: to.split(':')[0].toLowerCase(),
+    });
   });
 
-  // Spread colliding labels apart before painting anything.
-  const resolvedLabels = resolveLabelCollisions(wires.map(w => ({ x: w.label.x, y: w.label.y, w: w.labelW, h: w.labelH })));
+  // Labels stay hidden until relevant: hovering a wire, or hovering a part
+  // shows labels for its connected wires (and dims the rest).
+  const connectedToHoveredPart = (w: (typeof wires)[number]) =>
+    !!hoveredPartId && (w.fromPart === hoveredPartId || w.toPart === hoveredPartId);
+  const shownLabels = wires.map((w, i) => hoveredWire === i || connectedToHoveredPart(w));
+  const resolvedByIndex = new Map<number, { x: number; y: number }>();
+  const shownIdx = wires.map((_, i) => i).filter(i => shownLabels[i]);
+  if (shownIdx.length > 1) {
+    const resolved = resolveLabelCollisions(shownIdx.map(i => ({ x: wires[i].label.x, y: wires[i].label.y, w: wires[i].labelW, h: wires[i].labelH })));
+    shownIdx.forEach((wi, k) => resolvedByIndex.set(wi, resolved[k]));
+  } else if (shownIdx.length === 1) {
+    resolvedByIndex.set(shownIdx[0], wires[shownIdx[0]].label);
+  }
 
   return (
     <svg
@@ -256,25 +284,37 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
         zIndex: 5,
       }}
     >
-      {/* Pass 1: every wire path + endpoints */}
-      {wires.map((w, i) => (
-        <g key={`wire-${i}`}>
-          <path d={w.path} stroke="rgba(0,0,0,0.4)" strokeWidth={5} fill="none" strokeLinejoin="round" strokeLinecap="round" />
-          <path d={w.path} stroke={w.color} strokeWidth={2.5} fill="none" strokeOpacity={0.95} strokeLinejoin="round" strokeLinecap="round" />
-          <circle cx={w.a.cx} cy={w.a.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
-          <circle cx={w.b.cx} cy={w.b.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
-        </g>
-      ))}
-      {/* Pass 2: labels on top, each with a dark halo so no wire can strike
-          through the text, at collision-resolved positions */}
+      {/* Pass 1: wire paths + endpoints + invisible hover hit-area per wire */}
       {wires.map((w, i) => {
-        const lx = resolvedLabels[i].x;
-        const ly = resolvedLabels[i].y;
+        const active = hoveredWire === i || connectedToHoveredPart(w);
+        const dimmed = !!hoveredPartId && !connectedToHoveredPart(w);
+        return (
+          <g key={`wire-${i}`} opacity={dimmed ? 0.3 : 1}>
+            <path d={w.path} stroke="rgba(0,0,0,0.4)" strokeWidth={active ? 7 : 5} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+            <path d={w.path} stroke={w.color} strokeWidth={active ? 4 : 2.5} fill="none" strokeOpacity={0.95} strokeLinejoin="round" strokeLinecap="round" />
+            <circle cx={w.a.cx} cy={w.a.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+            <circle cx={w.b.cx} cy={w.b.cy} r={4} fill={w.color} stroke="#000" strokeWidth={1} opacity={0.9} />
+            <path
+              d={w.path}
+              stroke="transparent"
+              strokeWidth={12}
+              fill="none"
+              style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+              onMouseEnter={() => setHoveredWire(i)}
+              onMouseLeave={() => setHoveredWire(null)}
+            />
+          </g>
+        );
+      })}
+      {/* Pass 2: labels for hovered/connected wires only, halo-backed */}
+      {wires.map((w, i) => {
+        if (!shownLabels[i]) return null;
+        const l = resolvedByIndex.get(i) || w.label;
         return (
           <g key={`label-${i}`}>
             <rect
-              x={lx - w.labelW / 2}
-              y={ly - w.labelH / 2}
+              x={l.x - w.labelW / 2}
+              y={l.y - w.labelH / 2}
               width={w.labelW}
               height={w.labelH}
               rx={3}
@@ -284,8 +324,8 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
               strokeOpacity={0.3}
             />
             <text
-              x={lx}
-              y={ly}
+              x={l.x}
+              y={l.y}
               textAnchor="middle"
               dominantBaseline="central"
               fill={w.color}
@@ -311,6 +351,8 @@ export default function SimulationView() {
   const [showIssues, setShowIssues] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [partPins, setPartPins] = useState<Record<string, { type: string; pins: ElementPin[] }>>({});
+  const [hoveredPartId, setHoveredPartId] = useState<string | null>(null);
+  const handlePartHover = useCallback((id: string | null) => setHoveredPartId(id), []);
   const wrapRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef({ mx: 0, my: 0, px: 0, py: 0 });
   const draggingRef = useRef(false);
@@ -560,7 +602,7 @@ export default function SimulationView() {
           </button>
         )}
         <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', fontSize: 11 }}>
-          Drag empty space to pan · Scroll to zoom · Double-click to fit
+          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover a wire or component for labels
         </span>
       </div>
 
@@ -599,11 +641,11 @@ export default function SimulationView() {
         >
           {/* Parts (render first so wires draw on top) */}
           {parts.map(part => (
-            <WokwiPart key={part.id} part={part} onPinsLoaded={handlePinsLoaded} />
+            <WokwiPart key={part.id} part={part} onPinsLoaded={handlePinsLoaded} onHover={handlePartHover} />
           ))}
 
           {/* Wire overlay (rendered after parts so it's on top) */}
-          <WireOverlay connections={connections} parts={parts} partMap={partCenters} width={bounds.width} height={bounds.height} zoom={zoom} />
+          <WireOverlay connections={connections} parts={parts} partMap={partCenters} width={bounds.width} height={bounds.height} zoom={zoom} hoveredPartId={hoveredPartId} />
         </div>
       </div>
 
