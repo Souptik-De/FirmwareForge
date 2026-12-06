@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { diffLines } from 'diff';
 import { useApp } from '../AppContext';
+import { extractCircuitJson } from '../circuit';
 import type { Message } from '../types.d';
 
 function extractCppCode(response: string): string | null {
@@ -10,12 +11,6 @@ function extractCppCode(response: string): string | null {
   if (match) return match[1].trim();
   const match2 = response.match(/```c\n([\s\S]*?)```/);
   if (match2) return match2[1].trim();
-  return null;
-}
-
-function extractCircuitJson(response: string): string | null {
-  const match = response.match(/```circuit\n([\s\S]*?)```/);
-  if (match) return match[1].trim();
   return null;
 }
 

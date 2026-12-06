@@ -690,17 +690,20 @@ ${code.slice(0, 3000)}
 If this board (${board}) is NOT supported by standard simulators (like Wokwi, avr8js, rp2040js, etc.), respond with EXACTLY and ONLY the text "UNSUPPORTED".
 
 If supported, generate a Wokwi circuit definition JSON. STRICT RULES:
-1. Include ALL components used in the code (sensors, LEDs, resistors, etc.) plus the main board.
+1. Include ALL components used in the code (sensors, LEDs, resistors, etc.) plus the main board. An LED must have a series resistor.
 2. Do NOT add extra parts that are not in the code (no USB adapters, no breadboards, no extra power supplies).
-3. The "connections" array MUST include EVERY physical wire needed:
+3. Only use these supported part "type" values: wokwi-arduino-uno, wokwi-arduino-mega, wokwi-arduino-nano, wokwi-esp32-devkit-v1, wokwi-led, wokwi-rgb-led, wokwi-neopixel, wokwi-resistor, wokwi-pushbutton, wokwi-buzzer, wokwi-servo, wokwi-lcd1602, wokwi-lcd2004, wokwi-7segment, wokwi-dht22, wokwi-hc-sr04, wokwi-potentiometer, wokwi-ir-receiver, wokwi-ir-remote, wokwi-led-bar-graph, wokwi-dip-switch-8, wokwi-membrane-keypad, wokwi-ds1307, wokwi-stepper-motor, wokwi-pir-motion-sensor, wokwi-photoresistor, wokwi-slide-potentiometer, wokwi-rotary-dialer, wokwi-neopixel-matrix, wokwi-led-ring.
+4. The "connections" array MUST include EVERY physical wire needed:
    - Power: board VCC/5V/3V3 pin → sensor VCC pin (color: "red")
-   - Ground: board GND pin → sensor GND pin (color: "black")  
+   - Ground: board GND pin → sensor GND pin (color: "black")
    - ALL signal/data wires referenced in the code (color: "green"/"blue"/"orange"/"purple")
-4. Each connection MUST be an array: ["partId:pinName", "partId:pinName", "color", []]
-5. CRITICAL: Every partId used in connections MUST match an "id" from the "parts" array. Never reference a part that doesn't exist in "parts".
-6. For ESP32 pins, use the "D" prefix format: D2, D4, D5, D12, D13, D14, D18, D19, D21, D22, D23, D25, D26, D27, D32, D33, D34, D35. Power: 5V, 3V3. Ground: GND, GND.1.
-7. For HC-SR04: VCC, TRIG, ECHO, GND.
-8. Part IDs should be short (e.g. "esp32", "ultrasonic", "led1").
+5. Each connection MUST be an array: ["partId:pinName", "partId:pinName", "color", []]. Do NOT repeat the same wire twice.
+6. CRITICAL: Every partId used in connections MUST match an "id" from the "parts" array. Never reference a part that doesn't exist in "parts". Part ids must be unique.
+7. Give every part "top" and "left" coordinates that place it near the parts it connects to, with no overlapping boxes (the renderer honors good coordinates and auto-layouts bad ones). Board near the left, sensors to its right.
+8. For ESP32 pins, use the "D" prefix format: D2, D4, D5, D12, D13, D14, D18, D19, D21, D22, D23, D25, D26, D27, D32, D33, D34, D35. Power: 5V, 3V3. Ground: GND, GND.1.
+9. For Arduino Uno/Mega/Nano pins, use plain numbers for digital pins (0–13), A0–A5 (Uno/Nano) or A0–A15 (Mega) for analog, plus 5V, 3.3V, GND, VIN as needed.
+10. For HC-SR04: VCC, TRIG, ECHO, GND.
+11. Part IDs should be short (e.g. "esp32", "ultrasonic", "led1").
 
 Example for an ultrasonic sensor project:
 \`\`\`circuit

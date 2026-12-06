@@ -1742,18 +1742,61 @@ input, textarea, select { font-family: var(--font-ui); }
   position: absolute;
   top: 0;
   left: 0;
-  width: 3000px;
-  height: 2000px;
+  /* width/height are set inline from the computed circuit bounds */
 }
 
 .wokwi-wire-overlay {
   position: absolute;
   top: 0;
   left: 0;
-  width: 3000px;
-  height: 2000px;
   pointer-events: none;
   z-index: 5;
+}
+
+.sim-stale-badge {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sim-gen-error {
+  color: var(--error);
+  font-size: 11px;
+}
+
+.sim-issues-toggle {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.10);
+  color: #b45309;
+  border-radius: var(--radius-sm);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.sim-issues {
+  background: rgba(245, 158, 11, 0.08);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  padding: 8px 14px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.sim-issues ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.sim-issues li {
+  margin: 2px 0;
 }
 
 .wokwi-part-container {
