@@ -2,7 +2,14 @@ import React, { createContext, useContext, useState, useRef, useCallback, useEff
 
 export type Message = { role: 'user' | 'assistant'; content: string; proposedCode?: string; diffState?: 'pending' | 'accepted' | 'rejected' };
 export interface BoardOption { name: string; fqbn: string; }
-export interface AppFile { id: string; name: string; code: string; circuitJson?: string; }
+export interface AppFile {
+  id: string; name: string; code: string; circuitJson?: string;
+  // User customizations layered on the generated diagram (cleared whenever
+  // a new circuitJson is generated for the file)
+  wireColors?: Record<string, string>;
+  partColors?: Record<string, string>;
+  partPositions?: Record<string, { left: number; top: number }>;
+}
 export interface TodoItem { text: string; done: boolean; }
 
 export type AgentMode = 'chat' | 'planning' | 'fast';
@@ -19,6 +26,12 @@ interface AppState {
   setEditorViewMode: (mode: 'code' | 'simulate') => void;
   circuitJson: string | null;
   setCircuitJson: (json: string | null) => void;
+  wireColors: Record<string, string>;
+  partColors: Record<string, string>;
+  partPositions: Record<string, { left: number; top: number }>;
+  setWireColorOverride: (key: string, color: string | null) => void;
+  setPartColorOverride: (partId: string, color: string | null) => void;
+  setPartPositionOverride: (partId: string, pos: { left: number; top: number } | null) => void;
   handleNewSketch: () => void;
   handleOpenSketch: () => Promise<void>;
   closeFile: (id: string) => void;
@@ -116,8 +129,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeFileId]);
 
   const setCircuitJson = useCallback((json: string | null) => {
-    setFiles(prev => prev.map(f => f.id === activeFileId ? { ...f, circuitJson: json || undefined } : f));
+    setFiles(prev => prev.map(f => {
+      if (f.id !== activeFileId) return f;
+      const changed = f.circuitJson !== (json || undefined);
+      return {
+        ...f,
+        circuitJson: json || undefined,
+        // A fresh diagram invalidates recolors/positions made for the old one
+        wireColors: changed ? undefined : f.wireColors,
+        partColors: changed ? undefined : f.partColors,
+        partPositions: changed ? undefined : f.partPositions,
+      };
+    }));
   }, [activeFileId]);
+
+  const wireColors = activeFile?.wireColors || {};
+  const partColors = activeFile?.partColors || {};
+  const partPositions = activeFile?.partPositions || {};
+
+  const updateOverride = useCallback((field: 'wireColors' | 'partColors' | 'partPositions', key: string, value: any) => {
+    setFiles(prev => prev.map(f => {
+      if (f.id !== activeFileId) return f;
+      const next = { ...((f as any)[field] || {}) };
+      if (value == null) delete next[key]; else next[key] = value;
+      return { ...f, [field]: next };
+    }));
+  }, [activeFileId]);
+
+  const setWireColorOverride = useCallback((key: string, color: string | null) =>
+    updateOverride('wireColors', key, color), [updateOverride]);
+  const setPartColorOverride = useCallback((partId: string, color: string | null) =>
+    updateOverride('partColors', partId, color), [updateOverride]);
+  const setPartPositionOverride = useCallback((partId: string, pos: { left: number; top: number } | null) =>
+    updateOverride('partPositions', partId, pos), [updateOverride]);
 
   const handleNewSketch = useCallback(async () => {
     try {
@@ -219,6 +263,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       editorCode, setEditorCode,
       editorViewMode, setEditorViewMode,
       circuitJson, setCircuitJson,
+      wireColors, partColors, partPositions,
+      setWireColorOverride, setPartColorOverride, setPartPositionOverride,
       handleNewSketch, handleOpenSketch, closeFile,
       editorInstanceRef,
       selectedBoard, setSelectedBoard,

@@ -1817,6 +1817,97 @@ input, textarea, select { font-family: var(--font-ui); }
   opacity: 1;
 }
 
+/* Part name stays hidden until the part is hovered or selected */
+.wokwi-part-label {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.wokwi-part-container:hover .wokwi-part-label,
+.wokwi-part-container.selected .wokwi-part-label {
+  opacity: 1;
+}
+
+.wokwi-part-container {
+  cursor: grab;
+}
+.wokwi-part-container.selected {
+  outline: 2px dashed #44ff88;
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.wokwi-pin-name {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 8px;
+  line-height: 1;
+  color: #8dffb0;
+  font-family: var(--font-mono);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.sim-color-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
+.sim-color-picker {
+  position: fixed;
+  z-index: 61;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  padding: 10px 12px;
+  width: 232px;
+}
+
+.sim-color-picker-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sim-color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sim-color-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  padding: 0;
+}
+.sim-color-swatch:hover {
+  transform: scale(1.15);
+  border-color: #fff;
+}
+
+.sim-color-reset {
+  margin-top: 8px;
+  background: none;
+  border: none;
+  color: var(--accent-color, var(--accent));
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+  font-family: inherit;
+}
+
 .wokwi-part-label {
   text-align: center;
   font-size: 10px;

@@ -4,6 +4,7 @@ import {
   TYPE_TO_TAG, getPartSize, getPartLabel, getFallbackPinPos, KNOWN_PIN_OFFSETS,
   rotatePoint, parseCircuit, extractCircuitJson, computeBounds, fitTransform,
   routeWireAvoiding, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
+  markWireCongestion, wireOverrideKey, WIRE_COLOR_CHOICES, COLORABLE_PART_TYPES,
 } from '../circuit';
 import type { CircuitPart, CircuitConnection } from '../circuit';
 
@@ -26,10 +27,14 @@ const attemptedGenerations = new Set<string>();
 const circuitCodeHashes = new Map<string, string>();
 
 // ─── Wokwi part (custom element host) ─────────────────────────────────────────
-const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover }: {
+const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover, isSelected, colorOverride, onPartMouseDown, onPartClick }: {
   part: CircuitPart;
   onPinsLoaded?: (partId: string, partType: string, pins: ElementPin[]) => void;
   onHover?: (partId: string | null) => void;
+  isSelected?: boolean;
+  colorOverride?: string;
+  onPartMouseDown?: (e: React.MouseEvent, part: CircuitPart) => void;
+  onPartClick?: (part: CircuitPart, e: React.MouseEvent) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [localPins, setLocalPins] = useState<ElementPin[]>([]);
@@ -61,6 +66,9 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover }:
         el.setAttribute(key, String(val));
       });
     } catch { /* attrs already validated as an object upstream */ }
+    if (colorOverride && COLORABLE_PART_TYPES.has(part.type)) {
+      el.setAttribute('color', colorOverride);
+    }
     container.appendChild(el);
 
     // Poll for pinInfo instead of a single 50ms shot: elements that are not
@@ -82,16 +90,18 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover }:
       cancelled = true;
       container.innerHTML = '';
     };
-  }, [part.type, part.id, attrsKey, onPinsLoaded]);
+  }, [part.type, part.id, attrsKey, onPinsLoaded, colorOverride]);
 
   const x = part.left || 0;
   const y = part.top || 0;
 
   return (
     <div
-      className="wokwi-part-container"
+      className={`wokwi-part-container${isSelected ? ' selected' : ''}`}
       onMouseEnter={() => onHover?.(part.id.toLowerCase())}
       onMouseLeave={() => onHover?.(null)}
+      onMouseDown={e => onPartMouseDown?.(e, part)}
+      onClick={e => onPartClick?.(part, e)}
       style={{
         position: 'absolute',
         left: x,
@@ -123,14 +133,16 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover }:
             zIndex: 10,
             boxShadow: '0 0 6px rgba(0, 255, 128, 0.6)'
           }}
-        />
+        >
+          <span className="wokwi-pin-name">{pin.name}</span>
+        </div>
       ))}
     </div>
   );
 });
 
 // ─── Wire renderer (SVG overlay) ─────────────────────────────────────────────
-const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom, hoveredPartId }: {
+const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMap, width, height, zoom, hoveredPartId, wireColors, selectedWireKey, onWireClick }: {
   connections: CircuitConnection[];
   parts: CircuitPart[];
   partMap: Record<string, { cx: number; cy: number }>;
@@ -138,6 +150,9 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
   height: number;
   zoom: number;
   hoveredPartId: string | null;
+  wireColors: Record<string, string>;
+  selectedWireKey: string | null;
+  onWireClick?: (key: string, label: string, x: number, y: number) => void;
 }) {
   const partById = useMemo(() => {
     const map: Record<string, CircuitPart> = {};
@@ -210,7 +225,10 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
     labelH: number;
     fromPart: string;
     toPart: string;
+    key: string;
   }> = [];
+  // Shared across wires so later wires steer into free lanes (no overlaps)
+  const congestion = new Map<string, number>();
 
   // Wokwi-style routing: wires bend around component boxes, never over them
   const obstacles = parts.map(p => ({ x: p.left || 0, y: p.top || 0, ...getPartSize(p.type) }));
@@ -238,7 +256,7 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
 
     const text = `${from} → ${to}`;
     const est = estimateLabelSize(text, fontSize);
-    const { path, label } = routeWireAvoiding(
+    const { path, label, points } = routeWireAvoiding(
       { x: a.cx, y: a.cy },
       { x: b.cx, y: b.cy },
       centerOf(partA, a),
@@ -247,13 +265,17 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
       stagger,
       est.w,
       fontSize,
+      congestion,
     );
+    markWireCongestion(points, congestion);
+    const key = wireOverrideKey(from, to);
     wires.push({
       path, a, b,
-      color: resolveWireColor(color, i),
+      color: wireColors[key] || resolveWireColor(color, i),
       text, label, labelW: est.w, labelH: est.h,
       fromPart: from.split(':')[0].toLowerCase(),
       toPart: to.split(':')[0].toLowerCase(),
+      key,
     });
   });
 
@@ -261,7 +283,7 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
   // shows labels for its connected wires (and dims the rest).
   const connectedToHoveredPart = (w: (typeof wires)[number]) =>
     !!hoveredPartId && (w.fromPart === hoveredPartId || w.toPart === hoveredPartId);
-  const shownLabels = wires.map((w, i) => hoveredWire === i || connectedToHoveredPart(w));
+  const shownLabels = wires.map((w, i) => hoveredWire === i || connectedToHoveredPart(w) || selectedWireKey === w.key);
   const resolvedByIndex = new Map<number, { x: number; y: number }>();
   const shownIdx = wires.map((_, i) => i).filter(i => shownLabels[i]);
   if (shownIdx.length > 1) {
@@ -286,7 +308,7 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
     >
       {/* Pass 1: wire paths + endpoints + invisible hover hit-area per wire */}
       {wires.map((w, i) => {
-        const active = hoveredWire === i || connectedToHoveredPart(w);
+        const active = hoveredWire === i || connectedToHoveredPart(w) || selectedWireKey === w.key;
         const dimmed = !!hoveredPartId && !connectedToHoveredPart(w);
         return (
           <g key={`wire-${i}`} opacity={dimmed ? 0.3 : 1}>
@@ -302,6 +324,7 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
               style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
               onMouseEnter={() => setHoveredWire(i)}
               onMouseLeave={() => setHoveredWire(null)}
+              onClick={e => onWireClick?.(w.key, w.text, e.clientX, e.clientY)}
             />
           </g>
         );
@@ -342,8 +365,20 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
   );
 });
 // ─── Main SimulationView ─────────────────────────────────────────────────────
+// Parts whose own drag gesture must not be hijacked for move-drag
+// (dragging their label still moves them).
+const NO_BODY_DRAG_TYPES = new Set(['wokwi-potentiometer', 'wokwi-slide-potentiometer', 'wokwi-rotary-dialer']);
+
+type PickerState =
+  | { kind: 'wire'; key: string; label: string; x: number; y: number }
+  | { kind: 'part'; partId: string; label: string; x: number; y: number };
+
 export default function SimulationView() {
-  const { circuitJson, editorCode, selectedBoard, setCircuitJson, activeFileId } = useApp();
+  const {
+    circuitJson, editorCode, selectedBoard, setCircuitJson, activeFileId,
+    wireColors, partColors, partPositions,
+    setWireColorOverride, setPartColorOverride, setPartPositionOverride,
+  } = useApp();
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isGenerating, setIsGenerating] = useState(false);
@@ -353,6 +388,15 @@ export default function SimulationView() {
   const [partPins, setPartPins] = useState<Record<string, { type: string; pins: ElementPin[] }>>({});
   const [hoveredPartId, setHoveredPartId] = useState<string | null>(null);
   const handlePartHover = useCallback((id: string | null) => setHoveredPartId(id), []);
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [selectedWireKey, setSelectedWireKey] = useState<string | null>(null);
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  const [dragPos, setDragPos] = useState<{ id: string; left: number; top: number } | null>(null);
+  const [isDraggingPart, setIsDraggingPart] = useState(false);
+  const downPosRef = useRef<{ x: number; y: number } | null>(null);
+  const partDragRef = useRef<{ id: string; mx: number; my: number; origLeft: number; origTop: number; moved: boolean } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const wrapRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef({ mx: 0, my: 0, px: 0, py: 0 });
   const draggingRef = useRef(false);
@@ -414,7 +458,23 @@ export default function SimulationView() {
 
   const parsed = useMemo(() => parseCircuit(circuitJson), [circuitJson]);
   const { parts, connections, issues, parseError, unsupported } = parsed;
-  const bounds = useMemo(() => computeBounds(parts), [parts]);
+
+  // User-moved positions (saved overrides, or the live drag position) win
+  // over the generated layout.
+  const effectiveParts = useMemo(() => parts.map(p => {
+    if (dragPos && dragPos.id === p.id) return { ...p, left: dragPos.left, top: dragPos.top };
+    const saved = partPositions[p.id];
+    return saved ? { ...p, left: saved.left, top: saved.top } : p;
+  }), [parts, partPositions, dragPos]);
+  const bounds = useMemo(() => computeBounds(effectiveParts), [effectiveParts]);
+
+  // New diagram → clear selection/picker (overrides are cleared in context)
+  useEffect(() => {
+    setSelectedPartId(null);
+    setSelectedWireKey(null);
+    setPicker(null);
+    setDragPos(null);
+  }, [circuitJson]);
 
   const isStale = !!(
     activeFileId &&
@@ -434,11 +494,11 @@ export default function SimulationView() {
   // Frame a newly generated/loaded diagram instead of leaving it at 100%
   // zoom anchored to the top-left corner.
   useEffect(() => {
-    if (circuitJson && parts.length > 0 && fittedForRef.current !== circuitJson) {
+    if (circuitJson && effectiveParts.length > 0 && fittedForRef.current !== circuitJson) {
       fittedForRef.current = circuitJson;
       fitToView();
     }
-  }, [circuitJson, parts.length, fitToView]);
+  }, [circuitJson, effectiveParts.length, fitToView]);
 
   // Pin positions: live pinInfo wins, known-offset fallbacks fill any gaps
   // (and cover the first paint before elements upgrade). Both are rotated
@@ -446,7 +506,7 @@ export default function SimulationView() {
   // the fallback path previously ignored rotation entirely.
   const partCenters = useMemo(() => {
     const m: Record<string, { cx: number; cy: number }> = {};
-    parts.forEach(p => {
+    effectiveParts.forEach(p => {
       const size = getPartSize(p.type);
       const partLeft = p.left || 0;
       const partTop = p.top || 0;
@@ -480,7 +540,7 @@ export default function SimulationView() {
       }
     });
     return m;
-  }, [parts, partPins]);
+  }, [effectiveParts, partPins]);
 
   const zoomAt = useCallback((clientX: number, clientY: number, nextZoom: number) => {
     const el = wrapRef.current;
@@ -499,6 +559,7 @@ export default function SimulationView() {
 
   const onMouseDown = useCallback((e: React.MouseEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
+    downPosRef.current = { x: e.clientX, y: e.clientY };
     // Don't steal drags that start on a component — pushbuttons,
     // potentiometers and friends are meant to be interacted with.
     if ((e.target as HTMLElement).closest('.wokwi-part-container')) return;
@@ -530,6 +591,84 @@ export default function SimulationView() {
     const rect = el.getBoundingClientRect();
     zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, zoom + delta);
   }, [zoom, zoomAt]);
+
+  // ─── Selection, recolor picker, drag-to-move ─────────────────────────────
+  const wasDragClick = useCallback((clientX: number, clientY: number) => {
+    const d = downPosRef.current;
+    return !!d && Math.hypot(clientX - d.x, clientY - d.y) > 5;
+  }, []);
+
+  const handlePartMouseDown = useCallback((e: React.MouseEvent, part: CircuitPart) => {
+    if (e.button !== 0) return;
+    downPosRef.current = { x: e.clientX, y: e.clientY };
+    const onLabel = !!(e.target as HTMLElement).closest('.wokwi-part-label');
+    if (NO_BODY_DRAG_TYPES.has(part.type) && !onLabel) return;
+    partDragRef.current = { id: part.id, mx: e.clientX, my: e.clientY, origLeft: part.left || 0, origTop: part.top || 0, moved: false };
+  }, []);
+
+  // Dragging a component moves it (wires follow live); a clean click selects.
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const d = partDragRef.current;
+      if (!d) return;
+      const dx = e.clientX - d.mx, dy = e.clientY - d.my;
+      if (!d.moved && Math.hypot(dx, dy) > 5) { d.moved = true; setIsDraggingPart(true); }
+      if (d.moved) setDragPos({ id: d.id, left: d.origLeft + dx / zoomRef.current, top: d.origTop + dy / zoomRef.current });
+    };
+    const onUp = (e: MouseEvent) => {
+      const d = partDragRef.current;
+      if (!d) return;
+      if (d.moved) {
+        setPartPositionOverride(d.id, {
+          left: Math.round(d.origLeft + (e.clientX - d.mx) / zoomRef.current),
+          top: Math.round(d.origTop + (e.clientY - d.my) / zoomRef.current),
+        });
+        setSelectedPartId(d.id);
+      }
+      partDragRef.current = null;
+      setDragPos(null);
+      setIsDraggingPart(false);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+  }, [setPartPositionOverride]);
+
+  const handlePartClick = useCallback((part: CircuitPart, e: React.MouseEvent) => {
+    if (wasDragClick(e.clientX, e.clientY)) return;
+    setSelectedPartId(part.id);
+    setSelectedWireKey(null);
+    if (COLORABLE_PART_TYPES.has(part.type)) {
+      setPicker({ kind: 'part', partId: part.id, label: `${part.id} color`, x: e.clientX, y: e.clientY });
+    } else {
+      setPicker(null);
+    }
+  }, [wasDragClick]);
+
+  const handleWireClick = useCallback((key: string, label: string, x: number, y: number) => {
+    if (wasDragClick(x, y)) return;
+    setSelectedWireKey(key);
+    setSelectedPartId(null);
+    setPicker({ kind: 'wire', key, label, x, y });
+  }, [wasDragClick]);
+
+  const applyPickerColor = useCallback((color: string | null) => {
+    if (!picker) return;
+    if (picker.kind === 'wire') setWireColorOverride(picker.key, color);
+    else setPartColorOverride(picker.partId, color);
+    setPicker(null);
+  }, [picker, setWireColorOverride, setPartColorOverride]);
+
+  const pickerHasOverride = picker?.kind === 'wire'
+    ? !!wireColors[picker.key]
+    : picker?.kind === 'part' ? !!partColors[picker.partId] : false;
+
+  useEffect(() => {
+    if (!picker) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPicker(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [picker]);
 
   if (!circuitJson || parts.length === 0) {
     return (
@@ -602,7 +741,7 @@ export default function SimulationView() {
           </button>
         )}
         <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', fontSize: 11 }}>
-          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover a wire or component for labels
+          Drag empty space to pan · Scroll to zoom · Double-click to fit · Hover for labels · Click a wire/LED for colors · Drag components to move
         </span>
       </div>
 
@@ -628,7 +767,7 @@ export default function SimulationView() {
           if ((e.target as HTMLElement).closest('.wokwi-part-container')) return;
           fitToView();
         }}
-        style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+        style={{ cursor: isDragging || isDraggingPart ? 'grabbing' : 'grab' }}
       >
         <div
           className="circuit-canvas"
@@ -640,12 +779,32 @@ export default function SimulationView() {
           }}
         >
           {/* Parts (render first so wires draw on top) */}
-          {parts.map(part => (
-            <WokwiPart key={part.id} part={part} onPinsLoaded={handlePinsLoaded} onHover={handlePartHover} />
+          {effectiveParts.map(part => (
+            <WokwiPart
+              key={part.id}
+              part={part}
+              onPinsLoaded={handlePinsLoaded}
+              onHover={handlePartHover}
+              isSelected={selectedPartId === part.id}
+              colorOverride={partColors[part.id]}
+              onPartMouseDown={handlePartMouseDown}
+              onPartClick={handlePartClick}
+            />
           ))}
 
           {/* Wire overlay (rendered after parts so it's on top) */}
-          <WireOverlay connections={connections} parts={parts} partMap={partCenters} width={bounds.width} height={bounds.height} zoom={zoom} hoveredPartId={hoveredPartId} />
+          <WireOverlay
+            connections={connections}
+            parts={effectiveParts}
+            partMap={partCenters}
+            width={bounds.width}
+            height={bounds.height}
+            zoom={zoom}
+            hoveredPartId={hoveredPartId}
+            wireColors={wireColors}
+            selectedWireKey={selectedWireKey}
+            onWireClick={handleWireClick}
+          />
         </div>
       </div>
 
@@ -656,6 +815,38 @@ export default function SimulationView() {
         <button onClick={() => zoomByStep(-0.2)} title="Zoom out">−</button>
         <button onClick={fitToView} title="Fit diagram to view">⤢</button>
       </div>
+
+      {/* Recolor picker (click a wire or a colorable component) */}
+      {picker && (
+        <>
+          <div className="sim-color-backdrop" onClick={() => setPicker(null)} />
+          <div
+            className="sim-color-picker"
+            style={{
+              left: Math.min(picker.x, window.innerWidth - 250),
+              top: Math.min(picker.y, window.innerHeight - 140),
+            }}
+          >
+            <div className="sim-color-picker-title">{picker.label}</div>
+            <div className="sim-color-swatches">
+              {WIRE_COLOR_CHOICES.map(c => (
+                <button
+                  key={c}
+                  className="sim-color-swatch"
+                  style={{ background: c }}
+                  title={c}
+                  onClick={() => applyPickerColor(c)}
+                />
+              ))}
+            </div>
+            {pickerHasOverride && (
+              <button className="sim-color-reset" onClick={() => applyPickerColor(null)}>
+                Reset color
+              </button>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

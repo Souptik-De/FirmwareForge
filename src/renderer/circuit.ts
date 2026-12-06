@@ -729,10 +729,10 @@ function pointsToPath(pts: Point[]): string {
  * stack at the same spot. Pass the estimated labelWidth/fontSize so the
  * halo box clears the wire.
  */
-export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, stagger = 0, labelWidth = 0, fontSize = 9): { path: string; label: Point } {
+export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, stagger = 0, labelWidth = 0, fontSize = 9): { path: string; label: Point; points: Point[] } {
   const dirA = exitDirection(a, aCenter);
   const dirB = exitDirection(b, bCenter);
-  const stub = 26 + Math.min(stagger, 6) * 10;
+  const stub = 18 + Math.min(stagger, 6) * 8;
   const a2: Point = { x: a.x + dirA.dx * stub, y: a.y + dirA.dy * stub };
   const b2: Point = { x: b.x + dirB.dx * stub, y: b.y + dirB.dy * stub };
 
@@ -758,7 +758,44 @@ export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, st
   return {
     path: pointsToPath(clean),
     label: labelOnPath(clean, stagger, labelWidth, fontSize, a, b),
+    points: clean,
   };
+}
+
+/** 10-color choice palette for click-to-recolor (wires + colorable parts). */
+export const WIRE_COLOR_CHOICES = [
+  '#ff5252', '#ff9100', '#ffd740', '#69f0ae', '#00e5ff',
+  '#40c4ff', '#7c4dff', '#ff4081', '#eeeeee', '#9aa4b2',
+];
+
+/** Part types whose Wokwi element accepts a `color` attribute. */
+export const COLORABLE_PART_TYPES = new Set([
+  'wokwi-led', 'wokwi-rgb-led', 'wokwi-neopixel', 'wokwi-neopixel-matrix',
+  'wokwi-led-ring', 'wokwi-led-bar-graph',
+]);
+
+/** Stable override key for a wire, direction-independent. */
+export function wireOverrideKey(from: string, to: string): string {
+  return [from.toLowerCase(), to.toLowerCase()].sort().join('|');
+}
+
+function congestionCellKey(x: number, y: number): string {
+  return `${Math.floor(x / 8)},${Math.floor(y / 8)}`;
+}
+
+/** Record a routed wire's cells so subsequent wires steer into free lanes
+ *  instead of overlapping it (pass the same Map to routeWireAvoiding). */
+export function markWireCongestion(points: Point[], congestion: Map<string, number>): void {
+  for (let i = 0; i < points.length - 1; i++) {
+    const p = points[i], q = points[i + 1];
+    const len = Math.abs(q.x - p.x) + Math.abs(q.y - p.y);
+    const steps = Math.max(1, Math.round(len / 4));
+    for (let s = 0; s <= steps; s++) {
+      const t = steps === 0 ? 0 : s / steps;
+      const key = congestionCellKey(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+      congestion.set(key, (congestion.get(key) || 0) + 1);
+    }
+  }
 }
 
 /**
@@ -770,13 +807,14 @@ export function routeWire(a: Point, b: Point, aCenter: Point, bCenter: Point, st
 export function routeWireAvoiding(
   a: Point, b: Point, aCenter: Point, bCenter: Point,
   obstacles: Rect[], stagger = 0, labelWidth = 0, fontSize = 9,
-): { path: string; label: Point } {
+  congestion?: Map<string, number>,
+): { path: string; label: Point; points: Point[] } {
   const fallback = () => routeWire(a, b, aCenter, bCenter, stagger, labelWidth, fontSize);
   if (!obstacles.length) return fallback();
 
   const dirA = exitDirection(a, aCenter);
   const dirB = exitDirection(b, bCenter);
-  const baseStub = 26 + Math.min(stagger, 6) * 10;
+  const baseStub = 18 + Math.min(stagger, 6) * 8;
 
   const solve = (margin: number, stubLen: number): Point[] | null => {
     const a2: Point = { x: a.x + dirA.dx * stubLen, y: a.y + dirA.dy * stubLen };
@@ -786,8 +824,12 @@ export function routeWireAvoiding(
     if (insideAny(a2) || insideAny(b2)) return null;
 
     const round1 = (v: number) => Math.round(v * 10) / 10;
-    const xs = [...new Set([a2.x, b2.x, ...inflated.flatMap(r => [r.x, r.x + r.w])].map(round1))].sort((p, q) => p - q);
-    const ys = [...new Set([a2.y, b2.y, ...inflated.flatMap(r => [r.y, r.y + r.h])].map(round1))].sort((p, q) => p - q);
+    // Parallel lanes 9px outside each obstacle edge give later wires a
+    // separate corridor instead of drawing exactly on top of earlier ones
+    // (skipped for very crowded boards to bound the grid size).
+    const lane = (v: number) => (inflated.length <= 10 ? [v - 9, v + 9] : []);
+    const xs = [...new Set([a2.x, b2.x, ...inflated.flatMap(r => [r.x, r.x + r.w, ...lane(r.x), ...lane(r.x + r.w)])].map(round1))].sort((p, q) => p - q);
+    const ys = [...new Set([a2.y, b2.y, ...inflated.flatMap(r => [r.y, r.y + r.h, ...lane(r.y), ...lane(r.y + r.h)])].map(round1))].sort((p, q) => p - q);
     const startIx = xs.indexOf(round1(a2.x));
     const startIy = ys.indexOf(round1(a2.y));
     const goalIx = xs.indexOf(round1(b2.x));
@@ -819,15 +861,54 @@ export function routeWireAvoiding(
     const cameFrom = new Map<string, string>();
     const startKey = key(startIx, startIy, 4);
     dist.set(startKey, 0);
-    const open: Array<{ k: string; ix: number; iy: number; d: number; f: number }> = [
-      { k: startKey, ix: startIx, iy: startIy, d: 4, f: Math.abs(b2.x - a2.x) + Math.abs(b2.y - a2.y) },
-    ];
+    // Binary-heap open list (grid can reach ~50×50 with lane coordinates)
+    type OpenNode = { k: string; ix: number; iy: number; d: number; f: number; seq: number };
+    const heap: OpenNode[] = [];
+    let seq = 0;
+    const heapPush = (n: OpenNode) => {
+      heap.push(n);
+      let i = heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p].f < heap[i].f || (heap[p].f === heap[i].f && heap[p].seq < heap[i].seq)) break;
+        const tmp = heap[p]; heap[p] = heap[i]; heap[i] = tmp; i = p;
+      }
+    };
+    const heapPop = (): OpenNode => {
+      const top = heap[0];
+      const last = heap.pop() as OpenNode;
+      if (heap.length) {
+        heap[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1, r = l + 1;
+          let m = i;
+          if (l < heap.length && (heap[l].f < heap[m].f || (heap[l].f === heap[m].f && heap[l].seq < heap[m].seq))) m = l;
+          if (r < heap.length && (heap[r].f < heap[m].f || (heap[r].f === heap[m].f && heap[r].seq < heap[m].seq))) m = r;
+          if (m === i) break;
+          const tmp = heap[i]; heap[i] = heap[m]; heap[m] = tmp; i = m;
+        }
+      }
+      return top;
+    };
+    heapPush({ k: startKey, ix: startIx, iy: startIy, d: 4, f: Math.abs(b2.x - a2.x) + Math.abs(b2.y - a2.y), seq: seq++ });
     let goalKey: string | null = null;
 
-    while (open.length) {
-      let bestIdx = 0;
-      for (let i = 1; i < open.length; i++) if (open[i].f < open[bestIdx].f) bestIdx = i;
-      const cur = open.splice(bestIdx, 1)[0];
+    const congestionCost = (ix1: number, iy1: number, ix2: number, iy2: number, stepLen: number): number => {
+      if (!congestion || !congestion.size) return 0;
+      let extra = 0;
+      const samples = Math.max(1, Math.round(stepLen / 4));
+      for (let s = 1; s <= samples; s++) {
+        const t = s / samples;
+        const px = xs[ix1] + (xs[ix2] - xs[ix1]) * t;
+        const py = ys[iy1] + (ys[iy2] - ys[iy1]) * t;
+        extra += (congestion.get(congestionCellKey(px, py)) || 0) * 7;
+      }
+      return extra;
+    };
+
+    while (heap.length) {
+      const cur = heapPop();
       const curDist = dist.get(cur.k) ?? Infinity;
       const heuristic = Math.abs(xs[goalIx] - xs[cur.ix]) + Math.abs(ys[goalIy] - ys[cur.iy]);
       if (curDist + heuristic > cur.f + 0.5) continue;
@@ -841,12 +922,12 @@ export function routeWireAvoiding(
         if (segmentBlocked(cur.ix, cur.iy, nix, niy)) continue;
         const stepLen = Math.abs(xs[nix] - xs[cur.ix]) + Math.abs(ys[niy] - ys[cur.iy]);
         const bend = cur.d !== 4 && cur.d !== d ? BEND : 0;
-        const nd = curDist + stepLen + bend;
+        const nd = curDist + stepLen + bend + congestionCost(cur.ix, cur.iy, nix, niy, stepLen);
         const nk = key(nix, niy, d);
         if (nd < (dist.get(nk) ?? Infinity)) {
           dist.set(nk, nd);
           cameFrom.set(nk, cur.k);
-          open.push({ k: nk, ix: nix, iy: niy, d, f: nd + Math.abs(xs[goalIx] - xs[nix]) + Math.abs(ys[goalIy] - ys[niy]) });
+          heapPush({ k: nk, ix: nix, iy: niy, d, f: nd + Math.abs(xs[goalIx] - xs[nix]) + Math.abs(ys[goalIy] - ys[niy]), seq: seq++ });
         }
       }
     }
@@ -866,10 +947,10 @@ export function routeWireAvoiding(
   // Prefer generous clearance; tighten margin/stub only if a pin sits too
   // close to a neighbour for the stricter configuration to be usable.
   const attempts: Array<[number, number]> = [
-    [12, baseStub],
-    [6, baseStub],
-    [6, Math.max(14, baseStub * 0.55)],
-    [3, Math.max(14, baseStub * 0.55)],
+    [10, baseStub],
+    [5, baseStub],
+    [5, Math.max(12, baseStub * 0.55)],
+    [3, Math.max(12, baseStub * 0.55)],
   ];
   for (const [margin, stubLen] of attempts) {
     const raw = solve(margin, stubLen);
@@ -890,6 +971,7 @@ export function routeWireAvoiding(
     return {
       path: pointsToPath(clean),
       label: labelOnPath(clean, stagger, labelWidth, fontSize, a, b),
+      points: clean,
     };
   }
   return fallback();
