@@ -1830,24 +1830,23 @@ input, textarea, select { font-family: var(--font-ui); }
 .wokwi-part-container {
   cursor: grab;
 }
+/* Hovered/selected parts sit above wires so their names stay readable */
+.wokwi-part-container:hover,
+.wokwi-part-container.selected {
+  z-index: 8;
+}
 .wokwi-part-container.selected {
   outline: 2px dashed #44ff88;
   outline-offset: 3px;
   border-radius: 6px;
 }
 
-.wokwi-pin-name {
-  position: absolute;
-  left: 7px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 8px;
-  line-height: 1;
-  color: #8dffb0;
-  font-family: var(--font-mono);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-  pointer-events: none;
-  white-space: nowrap;
+.wokwi-part-label {
+  display: inline-block;
+  background: rgba(11, 18, 32, 0.92);
+  border: 1px solid rgba(68, 255, 136, 0.45);
+  border-radius: 3px;
+  padding: 1px 6px;
 }
 
 .sim-color-backdrop {
@@ -1910,7 +1909,7 @@ input, textarea, select { font-family: var(--font-ui); }
 
 .wokwi-part-label {
   text-align: center;
-  font-size: 10px;
+  font-size: min(20px, calc(12px * var(--sim-zoom-inv, 1)));
   font-weight: 700;
   color: rgba(255,255,255,0.7);
   margin-top: 2px;

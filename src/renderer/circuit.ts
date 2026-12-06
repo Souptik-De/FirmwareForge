@@ -638,6 +638,15 @@ export function resolveWireColor(color: string, index: number): string {
   return WIRE_PALETTE[index % WIRE_PALETTE.length];
 }
 
+/** Keep a label box fully inside the canvas (with padding) so text is never
+ *  clipped at the diagram edge. */
+export function clampLabelBox(center: Point, w: number, h: number, canvasW: number, canvasH: number, pad = 4): Point {
+  return {
+    x: Math.max(w / 2 + pad, Math.min(canvasW - w / 2 - pad, center.x)),
+    y: Math.max(h / 2 + pad, Math.min(canvasH - h / 2 - pad, center.y)),
+  };
+}
+
 /** Approximate rendered size of a monospace wire label, including padding for its halo box. */
 export function estimateLabelSize(text: string, fontSize = 9): { w: number; h: number } {
   return { w: Math.ceil(text.length * fontSize * 0.62) + 10, h: fontSize + 6 };

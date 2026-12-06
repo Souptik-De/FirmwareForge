@@ -4,7 +4,7 @@ import {
   TYPE_TO_TAG, getPartSize, getPartLabel, getFallbackPinPos, KNOWN_PIN_OFFSETS,
   rotatePoint, parseCircuit, extractCircuitJson, computeBounds, fitTransform,
   routeWireAvoiding, resolveWireColor, hashCode, estimateLabelSize, resolveLabelCollisions,
-  markWireCongestion, wireOverrideKey, WIRE_COLOR_CHOICES, COLORABLE_PART_TYPES,
+  markWireCongestion, wireOverrideKey, WIRE_COLOR_CHOICES, COLORABLE_PART_TYPES, clampLabelBox,
 } from '../circuit';
 import type { CircuitPart, CircuitConnection } from '../circuit';
 
@@ -133,9 +133,7 @@ const WokwiPart = React.memo(function WokwiPart({ part, onPinsLoaded, onHover, i
             zIndex: 10,
             boxShadow: '0 0 6px rgba(0, 255, 128, 0.6)'
           }}
-        >
-          <span className="wokwi-pin-name">{pin.name}</span>
-        </div>
+        />
       ))}
     </div>
   );
@@ -212,7 +210,8 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
 
   // Label size grows slightly as the user zooms out so text stays legible
   // at fit-to-view scales instead of shrinking to ~5px on screen.
-  const fontSize = Math.min(13, Math.max(9, 9 / Math.max(zoom, 0.2)));
+  // Wire labels stay ~10.5px on screen when zoomed out to fit the diagram
+  const fontSize = Math.min(22, Math.max(9, 10.5 / Math.max(zoom, 0.2)));
 
   const wires: Array<{
     path: string;
@@ -272,7 +271,7 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
     wires.push({
       path, a, b,
       color: wireColors[key] || resolveWireColor(color, i),
-      text, label, labelW: est.w, labelH: est.h,
+      text, label: clampLabelBox(label, est.w, est.h, width, height), labelW: est.w, labelH: est.h,
       fromPart: from.split(':')[0].toLowerCase(),
       toPart: to.split(':')[0].toLowerCase(),
       key,
@@ -288,7 +287,8 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
   const shownIdx = wires.map((_, i) => i).filter(i => shownLabels[i]);
   if (shownIdx.length > 1) {
     const resolved = resolveLabelCollisions(shownIdx.map(i => ({ x: wires[i].label.x, y: wires[i].label.y, w: wires[i].labelW, h: wires[i].labelH })));
-    shownIdx.forEach((wi, k) => resolvedByIndex.set(wi, resolved[k]));
+    shownIdx.forEach((wi, k) => resolvedByIndex.set(wi,
+      clampLabelBox(resolved[k], wires[wi].labelW, wires[wi].labelH, width, height)));
   } else if (shownIdx.length === 1) {
     resolvedByIndex.set(shownIdx[0], wires[shownIdx[0]].label);
   }
@@ -364,6 +364,101 @@ const WireOverlay = React.memo(function WireOverlay({ connections, parts, partMa
     </svg>
   );
 });
+// ─── Pin-name callout overlay (above wires, never clipped/overlapping) ───────
+const PinNameOverlay = React.memo(function PinNameOverlay({ parts, partPins, partCenters, visiblePartIds, bounds, zoom }: {
+  parts: CircuitPart[];
+  partPins: Record<string, { type: string; pins: ElementPin[] }>;
+  partCenters: Record<string, { cx: number; cy: number }>;
+  visiblePartIds: Set<string>;
+  bounds: { width: number; height: number };
+  zoom: number;
+}) {
+  // Pin names must be unmistakable: ~13px on screen at any canvas zoom
+  const fontSize = Math.min(26, Math.max(11, 13 / Math.max(zoom, 0.2)));
+  const labels: Array<{ text: string; pin: { cx: number; cy: number }; x: number; y: number; w: number; h: number }> = [];
+  const lowerCenters = useMemo(() => {
+    const m: Record<string, { cx: number; cy: number }> = {};
+    Object.keys(partCenters).forEach(k => { m[k.toLowerCase()] = partCenters[k]; });
+    return m;
+  }, [partCenters]);
+
+  parts.forEach(p => {
+    if (!visiblePartIds.has(p.id.toLowerCase())) return;
+    const center = lowerCenters[p.id.toLowerCase()];
+    if (!center) return;
+
+    const live = partPins[p.id];
+    const names = live && live.pins.length
+      ? live.pins.map(pin => pin.name)
+      : Object.keys(KNOWN_PIN_OFFSETS[p.type] || {});
+
+    names.forEach(name => {
+      const pin = lowerCenters[`${p.id}:${name}`.toLowerCase()];
+      if (!pin) return;
+      const size = estimateLabelSize(name, fontSize);
+      const dx = pin.cx - center.cx;
+      const dy = pin.cy - center.cy;
+      let x: number;
+      let y: number;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        // left/right edge: sit outside the pin, vertically centered on it
+        const dir = dx >= 0 ? 1 : -1;
+        x = pin.cx + dir * (8 + size.w / 2);
+        y = pin.cy;
+      } else {
+        // top/bottom edge: sit outside the pin, centered on it
+        const dir = dy >= 0 ? 1 : -1;
+        x = pin.cx;
+        y = pin.cy + dir * (8 + size.h / 2);
+      }
+      const clamped = clampLabelBox({ x, y }, size.w, size.h, bounds.width, bounds.height);
+      labels.push({ text: name, pin, x: clamped.x, y: clamped.y, w: size.w, h: size.h });
+    });
+  });
+
+  // Spread callouts that would otherwise sit on top of each other; leader
+  // lines keep each one visually tied to its pin.
+  const resolved = resolveLabelCollisions(labels.map(l => ({ x: l.x, y: l.y, w: l.w, h: l.h })));
+  resolved.forEach((pos, i) => {
+    labels[i].x = clampLabelBox(pos, labels[i].w, labels[i].h, bounds.width, bounds.height).x;
+    labels[i].y = clampLabelBox(pos, labels[i].w, labels[i].h, bounds.width, bounds.height).y;
+  });
+
+  return (
+    <svg
+      className="wokwi-pin-overlay"
+      style={{
+        position: 'absolute', top: 0, left: 0,
+        width: `${bounds.width}px`, height: `${bounds.height}px`,
+        overflow: 'visible', pointerEvents: 'none', zIndex: 7,
+      }}
+    >
+      {labels.map((l, i) => (
+        <g key={`pin-${i}`}>
+          <line
+            x1={l.pin.cx} y1={l.pin.cy} x2={l.x} y2={l.y}
+            stroke="rgba(0,255,128,0.45)" strokeWidth={1}
+          />
+          <rect
+            x={l.x - l.w / 2} y={l.y - l.h / 2}
+            width={l.w} height={l.h} rx={3}
+            fill="#0b1220" fillOpacity={0.94}
+            stroke="rgba(0,255,128,0.55)" strokeWidth={1}
+          />
+          <text
+            x={l.x} y={l.y}
+            textAnchor="middle" dominantBaseline="central"
+            fill="#c8ffdb" fontSize={fontSize}
+            fontFamily="monospace" fontWeight="bold"
+          >
+            {l.text}
+          </text>
+        </g>
+      ))}
+    </svg>
+  );
+});
+
 // ─── Main SimulationView ─────────────────────────────────────────────────────
 // Parts whose own drag gesture must not be hijacked for move-drag
 // (dragging their label still moves them).
@@ -563,6 +658,11 @@ export default function SimulationView() {
     // Don't steal drags that start on a component — pushbuttons,
     // potentiometers and friends are meant to be interacted with.
     if ((e.target as HTMLElement).closest('.wokwi-part-container')) return;
+    // Clicking empty canvas (or starting a pan) deselects; wire clicks
+    // re-select on the subsequent click event.
+    setSelectedPartId(null);
+    setSelectedWireKey(null);
+    setPicker(null);
     draggingRef.current = true;
     setIsDragging(true);
     dragStart.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y };
@@ -664,11 +764,16 @@ export default function SimulationView() {
     : picker?.kind === 'part' ? !!partColors[picker.partId] : false;
 
   useEffect(() => {
-    if (!picker) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPicker(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setPicker(null);
+      setSelectedPartId(null);
+      setSelectedWireKey(null);
+      setHoveredPartId(null);
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [picker]);
+  }, []);
 
   if (!circuitJson || parts.length === 0) {
     return (
@@ -776,6 +881,8 @@ export default function SimulationView() {
             height: bounds.height,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: '0 0',
+            // lets CSS keep part-name text legible at fit-to-view zoom
+            ['--sim-zoom-inv' as any]: 1 / zoom,
           }}
         >
           {/* Parts (render first so wires draw on top) */}
@@ -804,6 +911,18 @@ export default function SimulationView() {
             wireColors={wireColors}
             selectedWireKey={selectedWireKey}
             onWireClick={handleWireClick}
+          />
+
+          {/* Pin names on top of everything, halo-backed and collision-free */}
+          <PinNameOverlay
+            parts={effectiveParts}
+            partPins={partPins}
+            partCenters={partCenters}
+            visiblePartIds={new Set(
+              [hoveredPartId, selectedPartId].filter((id): id is string => !!id)
+            )}
+            bounds={bounds}
+            zoom={zoom}
           />
         </div>
       </div>

@@ -22,7 +22,8 @@
   .part-wrap { position: absolute; z-index: 2; cursor: grab; }
   .part-wrap.selected { outline: 2px dashed #44ff88; outline-offset: 3px; border-radius: 6px; }
   .pin-name { position: absolute; left: 7px; top: 50%; transform: translateY(-50%); font-size: 8px; line-height: 1; color: #8dffb0; font-family: Consolas, monospace; text-shadow: 0 1px 2px rgba(0,0,0,.9); pointer-events: none; white-space: nowrap; }
-  .part-label { text-align: center; font-size: 10px; font-weight: 700; color: rgba(255,255,255,.9); margin-top: 2px; font-family: Consolas, monospace; text-shadow: 0 1px 3px rgba(0,0,0,.8); opacity: 0; transition: opacity .15s ease; }
+  .part-label { text-align: center; font-size: min(20px, calc(12px * var(--sim-zoom-inv, 1))); font-weight: 700; color: rgba(255,255,255,.9); margin-top: 2px; font-family: Consolas, monospace; text-shadow: 0 1px 3px rgba(0,0,0,.8); opacity: 0; transition: opacity .15s ease; }
+  .part-wrap:hover .part-label, .part-wrap.selected .part-label { background: rgba(11,18,32,.92); border: 1px solid rgba(68,255,136,.45); border-radius: 3px; padding: 1px 6px; display: inline-block; }
   .part-wrap:hover .part-label, .part-wrap.selected .part-label { opacity: 1; }
   .sim-color-backdrop { position: fixed; inset: 0; z-index: 60; }
   .sim-color-picker { position: fixed; z-index: 61; background: #111a2e; border: 1px solid #26334d; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.5); padding: 10px 12px; width: 232px; }
@@ -11953,6 +11954,14 @@ export function resolveWireColor(color, index) {
         return WIRE_COLOR_MAP[c];
     return WIRE_PALETTE[index % WIRE_PALETTE.length];
 }
+/** Keep a label box fully inside the canvas (with padding) so text is never
+ *  clipped at the diagram edge. */
+export function clampLabelBox(center, w, h, canvasW, canvasH, pad = 4) {
+    return {
+        x: Math.max(w / 2 + pad, Math.min(canvasW - w / 2 - pad, center.x)),
+        y: Math.max(h / 2 + pad, Math.min(canvasH - h / 2 - pad, center.y)),
+    };
+}
 /** Approximate rendered size of a monospace wire label, including padding for its halo box. */
 export function estimateLabelSize(text, fontSize = 9) {
     return { w: Math.ceil(text.length * fontSize * 0.62) + 10, h: fontSize + 6 };
@@ -12462,6 +12471,7 @@ let renderToken = 0;
 
 function applyTransform() {
   canvas.style.transform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`;
+  canvas.style.setProperty('--sim-zoom-inv', String(1 / zoom));
   zoomPctEl.textContent = Math.round(zoom * 100) + '%';
 }
 function fit() {
@@ -12486,7 +12496,12 @@ const movedTooFar = (x, y) => !!downPosDemo && Math.hypot(x - downPosDemo.x, y -
 
 function refreshWireVisibility() {
   if (!current || !current.wireDom) return;
-  const partId = hoveredPartIdDemo;
+  const partId = hoveredPartIdDemo || selectedPartIdDemo;
+  if (current.pinCallouts) {
+    current.pinCallouts.forEach((groups, pid) => {
+      groups.forEach(g => { g.style.display = (!!partId && pid === partId) ? '' : 'none'; });
+    });
+  }
   current.wireDom.forEach((wd, i) => {
     const connected = !!partId && (wd.fromPart === partId || wd.toPart === partId);
     const active = hoveredWireIdx === i || connected || selectedWireKeyDemo === wd.key;
@@ -12522,7 +12537,15 @@ WIRE_COLOR_CHOICES.forEach(c => {
 });
 pickerBackdropEl.addEventListener('click', closePicker);
 pickerResetEl.addEventListener('click', () => applyPickerColor(null));
-window.addEventListener('keydown', e => { if (e.key === 'Escape') closePicker(); });
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  closePicker();
+  selectedPartIdDemo = null;
+  selectedWireKeyDemo = null;
+  hoveredPartIdDemo = null;
+  syncSelectionClasses();
+  refreshWireVisibility();
+});
 
 function closePicker() {
   pickerState = null;
@@ -12579,7 +12602,8 @@ function applyPickerColor(color) {
 
 function buildWireLayer() {
   if (!current) return;
-  const fontSize = Math.min(13, Math.max(9, 9 / Math.max(zoom, 0.2)));
+  // Keep text ~11px on screen even when the canvas is scaled to fit
+  const fontSize = Math.min(22, Math.max(9, 11 / Math.max(zoom, 0.2)));
   const { parsed, partMap, byId, bounds } = current;
   const obstacles = parsed.parts.map(p => ({ x: p.left, y: p.top, ...getPartSize(p.type) }));
   const centerPt = (part, pin) => {
@@ -12674,6 +12698,67 @@ function buildWireLayer() {
     wireDom.push({ group: g, mainPath, labelG, fromPart: w.fromPart, toPart: w.toPart, key: w.key });
   });
 
+    // Pin-name callouts: halo-backed, collision-spread, clamped to canvas,
+    // leader-lined back to each pin, and drawn above every wire.
+    const pinFontSize = Math.min(26, Math.max(11, 13 / Math.max(zoom, 0.2)));
+    parsed.parts.forEach(p => {
+      const pid = p.id.toLowerCase();
+      const center = partMap[pid];
+      if (!center) return;
+      const pinData = current.pins || {};
+      const live = pinData[p.id] && pinData[p.id].length ? pinData[p.id] : null;
+      const names = live
+        ? live.map(pin => pin.name)
+        : Object.keys(KNOWN_PIN_OFFSETS[p.type] || {});
+      const callouts = [];
+      names.forEach(name => {
+        const pin = partMap[`${p.id}:${name}`.toLowerCase()];
+        if (!pin) return;
+        const est = estimateLabelSize(name, pinFontSize);
+        const dx = pin.cx - center.cx, dy = pin.cy - center.cy;
+        let x, y;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          const dir = dx >= 0 ? 1 : -1;
+          x = pin.cx + dir * (8 + est.w / 2); y = pin.cy;
+        } else {
+          const dir = dy >= 0 ? 1 : -1;
+          x = pin.cx; y = pin.cy + dir * (8 + est.h / 2);
+        }
+        const c = clampLabelBox({ x, y }, est.w, est.h, bounds.width, bounds.height);
+        callouts.push({ name, pin, x: c.x, y: c.y, w: est.w, h: est.h });
+      });
+      const resolved = resolveLabelCollisions(callouts.map(c => ({ x: c.x, y: c.y, w: c.w, h: c.h })));
+      callouts.forEach((c, i) => {
+        c.x = clampLabelBox(resolved[i], c.w, c.h, bounds.width, bounds.height).x;
+        c.y = clampLabelBox(resolved[i], c.w, c.h, bounds.width, bounds.height).y;
+      });
+      const pinGroups = [];
+      callouts.forEach(c => {
+        const g = document.createElementNS(NS, 'g');
+        const line = document.createElementNS(NS, 'line');
+        line.setAttribute('x1', c.pin.cx); line.setAttribute('y1', c.pin.cy);
+        line.setAttribute('x2', c.x); line.setAttribute('y2', c.y);
+        line.setAttribute('stroke', 'rgba(0,255,128,0.45)'); line.setAttribute('stroke-width', 1);
+        g.appendChild(line);
+        const rect = document.createElementNS(NS, 'rect');
+        rect.setAttribute('x', c.x - c.w / 2); rect.setAttribute('y', c.y - c.h / 2);
+        rect.setAttribute('width', c.w); rect.setAttribute('height', c.h);
+        rect.setAttribute('rx', 3); rect.setAttribute('fill', '#0b1220');
+        rect.setAttribute('fill-opacity', 0.94); rect.setAttribute('stroke', 'rgba(0,255,128,0.55)');
+        g.appendChild(rect);
+        const t = document.createElementNS(NS, 'text');
+        t.setAttribute('x', c.x); t.setAttribute('y', c.y);
+        t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
+        t.setAttribute('fill', '#c8ffdb'); t.setAttribute('font-size', pinFontSize);
+        t.setAttribute('font-family', 'monospace'); t.setAttribute('font-weight', 'bold');
+        t.textContent = c.name;
+        g.appendChild(t);
+        g.style.display = 'none';
+        svg.appendChild(g);
+        pinGroups.push(g);
+      });
+      (current.pinCallouts || (current.pinCallouts = new Map())).set(pid, pinGroups);
+    });
   if (wireLayer && wireLayer.parentNode === canvas) wireLayer.remove();
   wireLayer = svg;
   canvas.appendChild(svg);
@@ -12784,15 +12869,11 @@ async function renderCircuit(idx) {
       const d = document.createElement('div');
       d.className = 'pin-dot';
       d.style.left = pin.x + 'px'; d.style.top = pin.y + 'px';
-      const sp = document.createElement('span');
-      sp.className = 'pin-name';
-      sp.textContent = pin.name;
-      d.appendChild(sp);
       if (wrapEl) wrapEl.appendChild(d);
     });
   });
 
-  current = { parsed, partMap, byId: Object.fromEntries(parsed.parts.map(p => [p.id.toLowerCase(), p])), bounds };
+  current = { parsed, partMap, byId: Object.fromEntries(parsed.parts.map(p => [p.id.toLowerCase(), p])), bounds, pins };
   buildWireLayer();
   attachPartHover();
   fit();
@@ -12813,6 +12894,12 @@ viewport.addEventListener('mousedown', e => {
   if (e.button !== 0) return;
   downPosDemo = { x: e.clientX, y: e.clientY };
   if (e.target.closest('.part-wrap')) return; // let buttons/pots have the gesture
+  // clicking empty canvas deselects everything
+  selectedPartIdDemo = null;
+  selectedWireKeyDemo = null;
+  closePicker();
+  syncSelectionClasses();
+  refreshWireVisibility();
   drag = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y };
   viewport.classList.add('dragging');
 });
@@ -12845,6 +12932,7 @@ window.addEventListener('mouseup', () => {
   if (partDragDemo && partDragDemo.moved) { selectedPartIdDemo = partDragDemo.id; syncSelectionClasses(); }
   partDragDemo = null;
   drag = null;
+  downPosDemo = null;
   viewport.classList.remove('dragging');
 });
 
