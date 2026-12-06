@@ -90,3 +90,8 @@ typings/
 
 # Electron-Forge
 out/
+
+# Circuit simulation showcase artifacts (generated demos and screenshots)
+docs/interactive-circuit-demo.html
+docs/simulation-showcase.html
+docs/showcase-images/
