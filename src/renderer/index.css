@@ -1849,12 +1849,6 @@ input, textarea, select { font-family: var(--font-ui); }
   padding: 1px 6px;
 }
 
-.sim-color-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-}
-
 .sim-color-picker {
   position: fixed;
   left: 16px;

@@ -766,6 +766,19 @@ export default function SimulationView() {
     ? !!wireColors[picker.key]
     : picker?.kind === 'part' ? !!partColors[picker.partId] : false;
 
+  // Close the panel on outside clicks — without a full-screen backdrop,
+  // which used to swallow drags that started on a component.
+  useEffect(() => {
+    if (!picker) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest('.sim-color-picker') || el.closest('.wokwi-part-container')) return;
+      setPicker(null);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, [picker]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -943,11 +956,6 @@ export default function SimulationView() {
       {/* Component / wire options panel — always docked in the corner */}
       {picker && (
         <>
-          <div className="sim-color-backdrop" onClick={() => {
-            setPicker(null);
-            setSelectedPartId(null);
-            setSelectedWireKey(null);
-          }} />
           <div className="sim-color-picker">
             <div className="sim-panel-head">
               <span className="sim-panel-title">{picker.label}</span>

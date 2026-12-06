@@ -25,7 +25,6 @@
   .part-label { text-align: center; font-size: min(20px, calc(12px * var(--sim-zoom-inv, 1))); font-weight: 700; color: rgba(255,255,255,.9); margin-top: 2px; font-family: Consolas, monospace; text-shadow: 0 1px 3px rgba(0,0,0,.8); opacity: 0; transition: opacity .15s ease; }
   .part-wrap:hover .part-label, .part-wrap.selected .part-label { background: rgba(11,18,32,.92); border: 1px solid rgba(68,255,136,.45); border-radius: 3px; padding: 1px 6px; display: inline-block; }
   .part-wrap:hover .part-label, .part-wrap.selected .part-label { opacity: 1; }
-  .sim-color-backdrop { position: fixed; inset: 0; z-index: 60; }
   .sim-color-picker { position: fixed; left: 16px; bottom: 16px; z-index: 61; background: #111a2e; border: 1px solid #2b3a58; border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.55); padding: 12px 14px 10px; width: 236px; }
   .sim-panel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .sim-panel-title { flex: 1; font-size: 13px; font-weight: 700; color: #e6edf7; font-family: Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -76,7 +75,6 @@
   </div>
 </div>
 <div id="issues" class="issues ok">Ready.</div>
-<div id="pickerBackdrop" class="sim-color-backdrop" style="display:none"></div>
 <div id="picker" class="sim-color-picker" style="display:none">
   <div class="sim-panel-head">
     <span id="pickerTitle" class="sim-panel-title"></span>
@@ -12548,7 +12546,6 @@ function attachPartHover() {
 
 // ─── Corner options panel ─────────────────────────────────────────────────────
 const pickerEl = document.getElementById('picker');
-const pickerBackdropEl = document.getElementById('pickerBackdrop');
 const pickerTitleEl = document.getElementById('pickerTitle');
 const pickerSwatchesEl = document.getElementById('pickerSwatches');
 const pickerResetEl = document.getElementById('pickerReset');
@@ -12567,13 +12564,13 @@ WIRE_COLOR_CHOICES.forEach(c => {
   btn.addEventListener('click', () => applyPickerColor(c));
   pickerSwatchesEl.appendChild(btn);
 });
-pickerBackdropEl.addEventListener('click', () => {
+// Outside clicks close the panel. No full-screen backdrop: it used to
+// intercept drags started on a component.
+document.addEventListener('mousedown', e => {
+  if (!pickerState) return;
+  if (e.target.closest && (e.target.closest('#picker') || e.target.closest('.part-wrap'))) return;
   closePicker();
-  selectedPartIdDemo = null;
-  selectedWireKeyDemo = null;
-  syncSelectionClasses();
-  refreshWireVisibility();
-});
+}, true);
 document.getElementById('pickerClose').addEventListener('click', closePicker);
 pickerResetEl.addEventListener('click', () => applyPickerColor(null));
 pickerPinsEl.addEventListener('click', () => {
@@ -12615,7 +12612,6 @@ window.addEventListener('keydown', e => {
 function closePicker() {
   pickerState = null;
   pickerEl.style.display = 'none';
-  pickerBackdropEl.style.display = 'none';
 }
 
 function updatePanel() {
@@ -12644,7 +12640,6 @@ function updatePanel() {
 function showPicker(state) {
   pickerState = state;
   pickerEl.style.display = 'block';
-  pickerBackdropEl.style.display = 'block';
   updatePanel();
 }
 
